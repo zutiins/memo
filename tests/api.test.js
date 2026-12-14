@@ -1,0 +1,135 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-memo-test-'));
+process.env.NODE_ENV = 'test';
+process.env.APP_PASSWORD = 'TestPassword_2026!';
+process.env.SESSION_SECRET = 'test-session-secret-value-1234567890';
+process.env.DATABASE_PATH = path.join(tmpDir, 'test.sqlite');
+
+const { default: app } = await import('../server/index.js');
+const request = (await import('supertest')).default;
+
+let agent;
+
+before(() => {
+  agent = request.agent(app);
+});
+
+after(() => {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('未登录时拒绝访问备忘列表', async () => {
+  const res = await request(app).get('/api/memos');
+  assert.equal(res.status, 401);
+});
+
+test('错误密码无法登录', async () => {
+  const res = await request(app).post('/api/auth/login').send({ password: 'wrong-password' });
+  assert.equal(res.status, 401);
+});
+
+test('正确密码可以登录并保持会话', async () => {
+  const login = await agent.post('/api/auth/login').send({ password: process.env.APP_PASSWORD, remember: true });
+  assert.equal(login.status, 200);
+  assert.match(login.headers['set-cookie'][0], /HttpOnly/i);
+  const session = await agent.get('/api/auth/session');
+  assert.equal(session.status, 200);
+});
+
+test('创建、检索、更新与删除备忘', async () => {
+  const created = await agent.post('/api/memos').send({
+    title: '设计插件试用',
+    content: '- 绑定工作邮箱\n- 月底取消续费',
+    raw_draft: '上周注册了一个设计插件，月底记得取消',
+    category: '账号上下文',
+    tags: ['订阅', '续费'],
+  });
+  assert.equal(created.status, 201);
+  const id = created.body.memo.id;
+
+  const byKeyword = await agent.get('/api/memos').query({ q: '取消续费' });
+  assert.equal(byKeyword.body.memos.length, 1);
+
+  const byRawDraft = await agent.get('/api/memos').query({ q: '上周注册' });
+  assert.equal(byRawDraft.body.memos.length, 1);
+
+  const byTag = await agent.get('/api/memos').query({ tag: '续费' });
+  assert.equal(byTag.body.memos.length, 1);
+
+  const updated = await agent.put(`/api/memos/${id}`).send({ title: '设计插件试用（已取消）' });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.memo.title, '设计插件试用（已取消）');
+
+  const tags = await agent.get('/api/tags');
+  assert.deepEqual(tags.body.tags.map((item) => item.name).sort(), ['续费', '订阅'].sort());
+
+  const removed = await agent.delete(`/api/memos/${id}`);
+  assert.equal(removed.status, 200);
+  const empty = await agent.get('/api/memos');
+  assert.equal(empty.body.memos.length, 0);
+});
+
+test('JSON 备份包含原文且不包含密钥', async () => {
+  await agent.post('/api/memos').send({
+    title: '备份测试',
+    content: '- 正文',
+    raw_draft: '原始草稿内容',
+    category: '日常杂事',
+    tags: ['备份'],
+  });
+  const res = await agent.get('/api/backup/json');
+  assert.equal(res.status, 200);
+  assert.match(res.text, /原始草稿内容/);
+  assert.doesNotMatch(res.text, /TestPassword_2026/);
+  assert.doesNotMatch(res.text, /apiKey/i);
+});
+
+test('Markdown 备份返回可解压的 zip', async () => {
+  const res = await agent.get('/api/backup/markdown').buffer(true).parse((response, callback) => {
+    const chunks = [];
+    response.on('data', (chunk) => chunks.push(chunk));
+    response.on('end', () => callback(null, Buffer.concat(chunks)));
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.subarray(0, 2).toString(), 'PK');
+});
+
+test('导入 JSON 按 ID 去重合并', async () => {
+  const payload = {
+    version: 1,
+    memos: [
+      { id: 'fixed-id-1', title: '导入一', content: '- a', raw_draft: '原文一', category: '日常杂事', tags: ['导入'], created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' },
+      { id: 'fixed-id-1', title: '导入一（更新）', content: '- b', raw_draft: '原文一', category: '日常杂事', tags: ['导入'], created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-02T00:00:00.000Z' },
+    ],
+  };
+  const res = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(payload)), 'backup.json');
+  assert.equal(res.status, 200);
+  const list = await agent.get('/api/memos').query({ q: '导入一' });
+  assert.equal(list.body.memos.length, 1);
+  assert.equal(list.body.memos[0].title, '导入一（更新）');
+});
+
+test('修改密码后旧密码失效、新密码可用', async () => {
+  const changed = await agent.put('/api/auth/password').send({
+    currentPassword: process.env.APP_PASSWORD,
+    newPassword: 'BrandNewPassword_2026!',
+  });
+  assert.equal(changed.status, 200);
+
+  const oldLogin = await request(app).post('/api/auth/login').send({ password: process.env.APP_PASSWORD });
+  assert.equal(oldLogin.status, 401);
+
+  const newLogin = await request(app).post('/api/auth/login').send({ password: 'BrandNewPassword_2026!' });
+  assert.equal(newLogin.status, 200);
+});
+
+test('登出后会话失效', async () => {
+  await agent.post('/api/auth/logout');
+  const res = await agent.get('/api/memos');
+  assert.equal(res.status, 401);
+});
