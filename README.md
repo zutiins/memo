@@ -37,6 +37,7 @@ cp .env.example .env
 - `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`：OpenAI 兼容 AI 服务配置。
 - `REMINDER_TELEGRAM_ENABLED`、`REMINDER_TELEGRAM_CHAT_ID`：Telegram 通知配置。Telegram 投递使用主机上已配置并可用的 OpenClaw CLI；若不启用，可配置 `REMINDER_WEBHOOK_URL`。
 - `BACKUP_ENABLED`：启用后端自动备份。
+- `BACKUP_ENCRYPTION_KEY`：**必须**是用 `openssl rand -hex 32` 生成的 64 位十六进制密钥。自动备份会移除 API Key、登录密码哈希、外部录入 Token、WebDAV 密码及提醒 Webhook 后，再以 AES-256-GCM 加密。密钥丢失后备份无法恢复。
 - `BACKUP_WEBDAV_URL`、`BACKUP_WEBDAV_USERNAME`、`BACKUP_WEBDAV_PASSWORD`、`BACKUP_WEBDAV_DIR`：WebDAV 目的地和凭据。坚果云请使用其 WebDAV 应用密码，不要复用登录密码。
 - `BACKUP_INTERVAL_HOURS`：备份间隔小时数，默认 168（每周）。
 - `BACKUP_KEEP`：本地和 WebDAV 各自保留的快照数，默认 2。
@@ -78,9 +79,14 @@ NODE_ENV=production npm start
 ## 数据、备份与恢复
 
 - 默认数据库：`data/ai-memo.sqlite`。此文件以及 SQLite 的 WAL/SHM 文件不得提交到 Git。
-- 自动快照目录：`backups/auto/`。启用 WebDAV 后会按设定间隔生成一致性 SQLite 快照并上传；本地和云端分别仅保留最近 `BACKUP_KEEP` 份，默认各 2 份。
+- 自动快照目录：`backups/auto/`。启用 WebDAV 后会按设定间隔生成脱敏后的 AES-256-GCM 加密快照（`.sqlite.enc`）并上传；本地和云端分别仅保留最近 `BACKUP_KEEP` 份，默认各 2 份。临时明文快照会在任务结束时删除。
 - 设置界面可立即执行一次备份并上传坚果云，也可手动下载 JSON 备份或 Markdown ZIP。
 - 恢复入口接受 JSON 备份并按备忘 ID 合并；同 ID 数据更新，备份中的追加记录一并导入。
+- 恢复加密快照前先复制到隔离目录，再执行：
+  ```bash
+  BACKUP_ENCRYPTION_KEY='你的64位十六进制密钥' node scripts/decrypt-backup.js backups/auto/ai-memo-*.sqlite.enc /安全目录/restored.sqlite
+  ```
+  解密后的数据库不含登录密码、AI Key、外部 Token、WebDAV 密码和提醒 Webhook；恢复后必须重新设置这些值。
 - 建议定期在隔离环境验证恢复流程。云端凭据仅放在服务器 `.env` 或服务器端设置中，不放入前端、备份或 Git。
 
 ## 外部录入 API

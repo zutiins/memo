@@ -1,13 +1,18 @@
-/** 自动备份：本机快照 + WebDAV 上传 + 独立调度，保留最近两个版本。 */
+/** 自动备份：脱敏 SQLite 快照 + AES-256-GCM 加密 + WebDAV 上传。 */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { db, getSetting, shanghaiNow } from './db.js';
+import Database from 'better-sqlite3';
+import { db, getSetting } from './db.js';
 
-const STAMP = () => {
-  const now = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  return `${now.getUTCFullYear()}${p(now.getUTCMonth() + 1)}${p(now.getUTCDate())}-${p(now.getUTCHours())}${p(now.getUTCMinutes())}${p(now.getUTCSeconds())}`;
-};
+const SENSITIVE_SETTINGS = [
+  'ai_api_key', 'external_api_token', 'app_password_hash', 'backup_webdav_password', 'reminder_webhook_url',
+];
+const ENCRYPTED_EXTENSION = '.sqlite.enc';
+const ENCRYPTION_HEADER = Buffer.from('AIMB1');
+
+const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, '').replace('T', '-');
 
 export function getBackupConfig() {
   return {
@@ -16,9 +21,40 @@ export function getBackupConfig() {
     webdavUser: getSetting('backup_webdav_username', process.env.BACKUP_WEBDAV_USERNAME || ''),
     webdavPassword: getSetting('backup_webdav_password', process.env.BACKUP_WEBDAV_PASSWORD || ''),
     webdavDir: getSetting('backup_webdav_dir', process.env.BACKUP_WEBDAV_DIR || 'AI-Memo-Backups'),
+    encryptionKey: process.env.BACKUP_ENCRYPTION_KEY || '',
     keep: Math.max(1, Number(getSetting('backup_keep', process.env.BACKUP_KEEP || '2')) || 2),
     intervalHours: Math.max(1, Number(getSetting('backup_interval_hours', process.env.BACKUP_INTERVAL_HOURS || '168')) || 168),
   };
+}
+
+function encryptionKey(value) {
+  const text = String(value || '').trim();
+  if (!/^[a-fA-F0-9]{64}$/.test(text)) {
+    throw new Error('BACKUP_ENCRYPTION_KEY 必须是 64 位十六进制随机密钥');
+  }
+  return Buffer.from(text, 'hex');
+}
+
+export function encryptBackup(plain, keyValue) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(keyValue), iv);
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return Buffer.concat([ENCRYPTION_HEADER, iv, cipher.getAuthTag(), encrypted]);
+}
+
+export function decryptBackup(encrypted, keyValue) {
+  const source = Buffer.isBuffer(encrypted) ? encrypted : Buffer.from(encrypted);
+  if (source.length < ENCRYPTION_HEADER.length + 28 || !source.subarray(0, ENCRYPTION_HEADER.length).equals(ENCRYPTION_HEADER)) {
+    throw new Error('不是 AI Memo 加密备份文件或文件已损坏');
+  }
+  const offset = ENCRYPTION_HEADER.length;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(keyValue), source.subarray(offset, offset + 12));
+    decipher.setAuthTag(source.subarray(offset + 12, offset + 28));
+    return Buffer.concat([decipher.update(source.subarray(offset + 28)), decipher.final()]);
+  } catch {
+    throw new Error('备份解密失败：密钥错误或文件已损坏');
+  }
 }
 
 function basicAuth(user, password) {
@@ -32,46 +68,41 @@ function davUrl(config, name = '') {
 }
 
 async function davRequest(config, url, options = {}) {
-  const response = await fetch(url, {
+  return fetch(url, {
     ...options,
     headers: { Authorization: basicAuth(config.webdavUser, config.webdavPassword), ...(options.headers || {}) },
     signal: AbortSignal.timeout(60000),
   });
-  return response;
 }
 
 function backupDir() {
-  const dir = path.resolve(process.cwd(), 'backups', 'auto');
-  fs.mkdirSync(dir, { recursive: true });
+  const dir = process.env.BACKUP_DIR || path.resolve(process.cwd(), 'backups', 'auto');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
 
 function listLocal(dir) {
   return fs.readdirSync(dir)
-    .filter((name) => name.startsWith('ai-memo-') && name.endsWith('.sqlite'))
+    .filter((name) => name.startsWith('ai-memo-') && name.endsWith(ENCRYPTED_EXTENSION))
     .map((name) => ({ name, mtime: fs.statSync(path.join(dir, name)).mtimeMs }))
     .sort((a, b) => b.mtime - a.mtime);
 }
 
 async function listRemote(config) {
   const response = await davRequest(config, `${davUrl(config)}/`, {
-    method: 'PROPFIND',
-    headers: { Depth: '1', 'Content-Type': 'application/xml' },
+    method: 'PROPFIND', headers: { Depth: '1', 'Content-Type': 'application/xml' },
     body: '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>',
   });
   if (!response.ok) throw new Error(`列目录失败：HTTP ${response.status}`);
   const xml = await response.text();
-  const names = [...xml.matchAll(/<[^>]*href>([^<]+)</g)]
-    .map((match) => decodeURIComponent(match[1]))
-    .map((href) => href.split('/').filter(Boolean).pop() || '')
-    .filter((name) => name.startsWith('ai-memo-') && name.endsWith('.sqlite'));
-  return [...new Set(names)];
+  return [...new Set([...xml.matchAll(/<[^>]*href>([^<]+)</g)]
+    .map((match) => decodeURIComponent(match[1]).split('/').filter(Boolean).pop() || '')
+    .filter((name) => name.startsWith('ai-memo-') && name.endsWith(ENCRYPTED_EXTENSION)))];
 }
 
 async function ensureRemoteDir(config) {
   const response = await davRequest(config, `${davUrl(config)}/`, { method: 'MKCOL' });
-  // 201 创建成功、405 已存在，其他视为失败
-  if (![201, 405, 301].includes(response.status)) throw new Error(`创建备份目录失败：HTTP ${response.status}`);
+  if (![201, 301, 405].includes(response.status)) throw new Error(`创建备份目录失败：HTTP ${response.status}`);
 }
 
 function pruneLocal(dir, keep) {
@@ -81,59 +112,62 @@ function pruneLocal(dir, keep) {
 }
 
 async function pruneRemote(config, keep) {
-  const names = await listRemote(config);
-  // 文件名含时间戳，字典序即时间序
-  const extra = names.sort().reverse().slice(keep);
+  const extra = (await listRemote(config)).sort().reverse().slice(keep);
   for (const name of extra) await davRequest(config, davUrl(config, name), { method: 'DELETE' });
   return extra;
+}
+
+function sanitizeSnapshot(snapshotPath) {
+  const snapshot = new Database(snapshotPath);
+  try {
+    const deleteSettings = snapshot.prepare(`DELETE FROM settings WHERE key IN (${SENSITIVE_SETTINGS.map(() => '?').join(',')})`);
+    deleteSettings.run(...SENSITIVE_SETTINGS);
+    snapshot.exec('VACUUM');
+  } finally {
+    snapshot.close();
+  }
 }
 
 export async function runBackup() {
   const config = getBackupConfig();
   const dir = backupDir();
-  const stamp = STAMP();
-  const dbFile = path.join(dir, `ai-memo-${stamp}.sqlite`);
+  const filename = `ai-memo-${stamp()}${ENCRYPTED_EXTENSION}`;
+  const destination = path.join(dir, filename);
+  const temporary = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-memo-backup-')), 'snapshot.sqlite');
 
-  // better-sqlite3 的 backup 是 WAL 安全的一致性快照
-  await db.backup(dbFile);
+  try {
+    // better-sqlite3 backup produces a WAL-consistent snapshot before it is scrubbed.
+    await db.backup(temporary);
+    sanitizeSnapshot(temporary);
+    fs.writeFileSync(destination, encryptBackup(fs.readFileSync(temporary), config.encryptionKey), { mode: 0o600 });
 
-  const result = { stamp, file: path.basename(dbFile), size: fs.statSync(dbFile).size, uploaded: false, removedLocal: [], removedRemote: [], error: '' };
-
-  if (config.webdavUrl && config.webdavUser && config.webdavPassword) {
-    try {
-      await ensureRemoteDir(config);
-      const upload = await davRequest(config, davUrl(config, path.basename(dbFile)), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: fs.readFileSync(dbFile),
-      });
-      if (!upload.ok) throw new Error(`上传失败：HTTP ${upload.status}`);
-      result.uploaded = true;
-      result.removedRemote = await pruneRemote(config, config.keep);
-    } catch (error) {
-      result.error = error.message;
+    const result = { stamp: filename.slice(8, 23), file: filename, size: fs.statSync(destination).size, uploaded: false, removedLocal: [], removedRemote: [], error: '' };
+    if (config.webdavUrl && config.webdavUser && config.webdavPassword) {
+      try {
+        await ensureRemoteDir(config);
+        const upload = await davRequest(config, davUrl(config, filename), {
+          method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: fs.readFileSync(destination),
+        });
+        if (!upload.ok) throw new Error(`上传失败：HTTP ${upload.status}`);
+        result.uploaded = true;
+        result.removedRemote = await pruneRemote(config, config.keep);
+      } catch (error) {
+        result.error = error.message;
+      }
+    } else {
+      result.error = '未配置 WebDAV，仅保留本机加密备份';
     }
-  } else {
-    result.error = '未配置 WebDAV，仅保留本机备份';
+    result.removedLocal = pruneLocal(dir, config.keep);
+    console.log(`[backup] 快照 ${result.file}；${(result.size / 1024).toFixed(0)}KB${result.uploaded ? '；已上传坚果云' : ''}${result.error ? `；警告：${result.error}` : ''}`);
+    return result;
+  } finally {
+    fs.rmSync(path.dirname(temporary), { recursive: true, force: true });
   }
-
-  result.removedLocal = pruneLocal(dir, config.keep);
-  console.log(`[backup] ${congrats(result)}`);
-  return result;
-}
-
-function congrats(result) {
-  const parts = [`快照 ${result.file}`, `${(result.size / 1024).toFixed(0)}KB`];
-  if (result.uploaded) parts.push('已上传坚果云');
-  if (result.removedLocal.length) parts.push(`清理本机 ${result.removedLocal.length} 个旧版本`);
-  if (result.removedRemote.length) parts.push(`清理云盘 ${result.removedRemote.length} 个旧版本`);
-  if (result.error) parts.push(`警告：${result.error}`);
-  return parts.join('；');
 }
 
 /** 每小时检查一次是否到达备份间隔，避免重启后漏跑或重复跑。 */
 export function startBackupLoop() {
-  const stateFile = path.join(process.cwd(), 'backups', 'auto', '.last-run');
+  const stateFile = path.join(backupDir(), '.last-run');
   async function tick() {
     const config = getBackupConfig();
     if (!config.enabled) return;
@@ -141,10 +175,8 @@ export function startBackupLoop() {
       const last = fs.existsSync(stateFile) ? new Date(fs.readFileSync(stateFile, 'utf8').trim()).getTime() : 0;
       if (Date.now() - last < config.intervalHours * 3600_000) return;
       await runBackup();
-      fs.writeFileSync(stateFile, new Date().toISOString());
-    } catch (error) {
-      console.error('[backup] 失败：', error.message);
-    }
+      fs.writeFileSync(stateFile, new Date().toISOString(), { mode: 0o600 });
+    } catch (error) { console.error('[backup] 失败：', error.message); }
   }
   const timer = setInterval(tick, 3600_000);
   timer.unref?.();
