@@ -261,7 +261,7 @@ function SettingsDrawer({ open, onClose, onImported }) {
       setStatus(`备份成功：${result.result.file}，已上传坚果云${result.result.removedRemote.length ? `，清理云盘 ${result.result.removedRemote.length} 个旧版本` : ''}${result.result.removedLocal.length ? `，清理本地 ${result.result.removedLocal.length} 个旧版本` : ''}`);
     } catch (err) { setStatus(err.message); }
   }
-  async function restore(file) { const data = new FormData(); data.append('file', file); try { const result = await api('/api/backup/import', { method: 'POST', body: data }); setStatus(`已恢复/合并 ${result.count} 条备忘`); onImported(); } catch (err) { setStatus(err.message); } }
+  async function restore(file) { const data = new FormData(); data.append('file', file); try { const result = await api('/api/backup/import', { method: 'POST', body: data }); setStatus(`导入完成：新增 ${result.added} 条、更新 ${result.updated} 条、跳过 ${result.skipped} 条`); onImported(); } catch (err) { setStatus(err.message); } }
   async function changePwd() {
     setPwdStatus('');
     if (pwd.newPassword !== pwd.confirmPassword) return setPwdStatus('两次输入的新密码不一致');

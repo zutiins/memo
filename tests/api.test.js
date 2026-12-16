@@ -244,6 +244,56 @@ test('B6 AI 返回无效提醒日期时置空，有效时间保留', async () =>
   }
 });
 
+test('B3 超过旧 10MB 限制的图片备份可以导入', async () => {
+  const imageData = `data:image/png;base64,${'A'.repeat(6 * 1024 * 1024)}`;
+  const payload = {
+    version: 2,
+    memos: [
+      { id: 'b3-large-1', title: '大图一', content: 'a', image_data: imageData, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' },
+      { id: 'b3-large-2', title: '大图二', content: 'b', image_data: imageData, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' },
+    ],
+  };
+  const res = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(payload)), 'large-backup.json');
+  assert.equal(res.status, 200);
+  assert.equal(res.body.added, 2);
+  const restored = await agent.get('/api/memos').query({ q: '大图' });
+  assert.equal(restored.body.memos.length, 2);
+  assert.ok(restored.body.memos.every((memo) => memo.image_data === imageData));
+  await agent.delete('/api/memos/b3-large-1');
+  await agent.delete('/api/memos/b3-large-2');
+});
+
+test('B3 导出后清空临时库再导入，可完整还原图片和追加记录', async () => {
+  const created = await agent.post('/api/memos').send({
+    title: 'B3 空库还原', content: '- 正文', raw_draft: '原始草稿', category: '账号上下文',
+    tags: ['导入还原'], image_data: 'data:image/png;base64,iVBORw0KGgo=',
+  });
+  assert.equal(created.status, 201);
+  const memoId = created.body.memo.id;
+  const entry = await agent.post(`/api/memos/${memoId}/entries`).send({ content: '追加记录内容' });
+  assert.equal(entry.status, 201);
+  const exported = await agent.get('/api/backup/json');
+  assert.equal(exported.status, 200);
+  const fullBackup = JSON.parse(exported.text);
+  // Earlier B6 deliberately inserts one legacy-invalid reminder to verify it is only
+  // reported, not mutated. Isolate this B3 round-trip fixture from that unrelated row.
+  const expected = fullBackup.memos.find((memo) => memo.id === memoId);
+  assert.ok(expected);
+  const backup = { version: fullBackup.version, exportedAt: fullBackup.exportedAt, memos: [expected] };
+
+  await agent.delete(`/api/memos/${memoId}`);
+  assert.equal((await agent.get('/api/memos').query({ q: 'B3 空库还原' })).body.memos.length, 0);
+
+  const restored = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(backup)), 'roundtrip.json');
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.added, 1);
+  const result = await agent.get('/api/memos').query({ q: 'B3 空库还原' });
+  assert.equal(result.body.memos.length, 1);
+  assert.equal(result.body.memos[0].image_data, expected.image_data);
+  assert.deepEqual(result.body.memos[0].entries.map((item) => item.content), expected.entries.map((item) => item.content));
+  assert.equal(result.body.memos[0].raw_draft, '原始草稿');
+});
+
 test('修改密码后其他旧会话失效，当前会话和新密码可用', async () => {
   const otherSession = request.agent(app);
   const otherLogin = await otherSession.post('/api/auth/login').send({ password: process.env.APP_PASSWORD });

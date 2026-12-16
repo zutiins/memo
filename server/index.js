@@ -19,7 +19,10 @@ import { isValidIsoDateTime, normalizeShanghaiMinute } from './datetime.js';
 if (!process.env.APP_PASSWORD || !process.env.SESSION_SECRET) throw new Error('APP_PASSWORD 和 SESSION_SECRET 必须在 .env 中配置');
 
 const app = express();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+// B3：导入上限提高到 90MB，含图片的导出文件才能导回；Cloudflare 上传有更小的硬限制。
+const MAX_IMPORT_BYTES = 90 * 1024 * 1024;
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_IMPORT_BYTES } });
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const jsonDefault = express.json({ limit: '100kb' });
 const jsonLarge = express.json({ limit: '15mb' });
@@ -57,14 +60,14 @@ function normalizeImage(imageData) {
   if (!/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(text)) {
     throw Object.assign(new Error('图片格式无效，仅支持 PNG、JPEG、WebP 或 GIF'), { status: 400 });
   }
-  if (Buffer.byteLength(text, 'utf8') > 10 * 1024 * 1024) throw Object.assign(new Error('图片不能超过 7.5MB'), { status: 413 });
+  if (Buffer.byteLength(text, 'utf8') > MAX_IMAGE_BYTES) throw Object.assign(new Error('图片不能超过 10MB'), { status: 413 });
   return text;
 }
 
 function isValidImageData(value) {
   return typeof value === 'string'
     && /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value)
-    && Buffer.byteLength(value, 'utf8') <= 10 * 1024 * 1024;
+    && Buffer.byteLength(value, 'utf8') <= MAX_IMAGE_BYTES;
 }
 
 function isValidBackupTime(value) {
@@ -420,53 +423,63 @@ app.get('/api/backup/markdown', (_req, res) => {
   archive.finalize();
 });
 
-app.post('/api/backup/import', upload.single('file'), (req, res, next) => {
-  try {
-    if (!req.file) return res.status(400).json({ error: '请选择 JSON 备份文件' });
-    const backup = JSON.parse(req.file.buffer.toString('utf8'));
-    const errors = validateBackup(backup);
-    if (errors.length) {
-      const detail = errors.slice(0, 5).join('；') + (errors.length > 5 ? `（另有 ${errors.length - 5} 个问题）` : '');
-      return res.status(400).json({ error: `导入校验失败，整批已拒绝：${detail}` });
+app.post('/api/backup/import', (req, res, next) => {
+  const tooLarge = (message) => res.status(413).json({ error: message || '备份文件超过 90MB 上限，请拆分备份后再导入' });
+  upload.single('file')(req, res, (uploadError) => {
+    if (uploadError) {
+      if (uploadError.code === 'LIMIT_FILE_SIZE') return tooLarge();
+      return next(uploadError);
     }
-    const findMemo = db.prepare('SELECT updated_at FROM memos WHERE id = ?');
-    const insertMemo = db.prepare(`INSERT INTO memos (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,no_ai,image_data,created_at,updated_at)
-      VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@no_ai,@image_data,@created_at,@updated_at)`);
-    const updateMemo = db.prepare(`UPDATE memos SET title=@title,content=@content,raw_draft=@raw_draft,category=@category,tags=@tags,
-      remind_at=@remind_at,reminded_at=@reminded_at,is_pinned=@is_pinned,is_archived=@is_archived,
-      no_ai=CASE WHEN @has_no_ai = 1 THEN @no_ai ELSE no_ai END,image_data=@image_data,updated_at=@updated_at WHERE id=@id`);
-    const insertEntry = db.prepare(`INSERT OR IGNORE INTO memo_entries(id,memo_id,content,created_at) VALUES(@id,@memo_id,@content,@created_at)`);
-    const restore = db.transaction((items) => {
-      const counts = { added: 0, updated: 0, skipped: 0 };
-      for (const item of items) {
-        const now = new Date().toISOString(); const id = item.id || crypto.randomUUID();
-        const values = {
-          id, title: String(item.title || '未命名备忘'), content: String(item.content || ''), raw_draft: String(item.raw_draft || item.rawDraft || ''),
-          category: item.category === '账号上下文' ? '账号上下文' : '日常杂事', tags: JSON.stringify(Array.isArray(item.tags) ? item.tags : []),
-          remind_at: item.remind_at || null, reminded_at: item.reminded_at || null, is_pinned: item.is_pinned ? 1 : 0,
-          is_archived: item.is_archived ? 1 : 0, no_ai: item.no_ai ? 1 : 0,
-          has_no_ai: Object.hasOwn(item, 'no_ai') ? 1 : 0, image_data: item.image_data || null,
-          created_at: item.created_at || item.createdAt || now, updated_at: item.updated_at || item.updatedAt || now,
-        };
-        const existing = findMemo.get(id);
-        if (!existing) {
-          insertMemo.run(values);
-          counts.added += 1;
-        } else if (values.updated_at > existing.updated_at) {
-          updateMemo.run(values);
-          counts.updated += 1;
-        } else {
-          counts.skipped += 1;
-        }
-        for (const entry of Array.isArray(item.entries) ? item.entries : []) {
-          insertEntry.run({ id: entry.id || crypto.randomUUID(), memo_id: id, content: String(entry.content || ''), created_at: entry.created_at || now });
-        }
+    const contentLength = Number(req.headers['content-length'] || 0);
+    if (contentLength > MAX_IMPORT_BYTES * 1.02) return tooLarge();
+    try {
+      if (!req.file) return res.status(400).json({ error: '请选择 JSON 备份文件' });
+      if (req.file.size === 0) return res.status(400).json({ error: '备份文件为空' });
+      const backup = JSON.parse(req.file.buffer.toString('utf8'));
+      const errors = validateBackup(backup);
+      if (errors.length) {
+        const detail = errors.slice(0, 5).join('；') + (errors.length > 5 ? `（另有 ${errors.length - 5} 个问题）` : '');
+        return res.status(400).json({ error: `导入校验失败，整批已拒绝：${detail}` });
       }
-      return counts;
-    });
-    const counts = restore(backup.memos);
-    res.json({ ok: true, count: backup.memos.length, ...counts });
-  } catch (error) { next(error); }
+      const findMemo = db.prepare('SELECT updated_at FROM memos WHERE id = ?');
+      const insertMemo = db.prepare(`INSERT INTO memos (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,no_ai,image_data,created_at,updated_at)
+        VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@no_ai,@image_data,@created_at,@updated_at)`);
+      const updateMemo = db.prepare(`UPDATE memos SET title=@title,content=@content,raw_draft=@raw_draft,category=@category,tags=@tags,
+        remind_at=@remind_at,reminded_at=@reminded_at,is_pinned=@is_pinned,is_archived=@is_archived,
+        no_ai=CASE WHEN @has_no_ai = 1 THEN @no_ai ELSE no_ai END,image_data=@image_data,updated_at=@updated_at WHERE id=@id`);
+      const insertEntry = db.prepare(`INSERT OR IGNORE INTO memo_entries(id,memo_id,content,created_at) VALUES(@id,@memo_id,@content,@created_at)`);
+      const restore = db.transaction((items) => {
+        const counts = { added: 0, updated: 0, skipped: 0 };
+        for (const item of items) {
+          const now = new Date().toISOString(); const id = item.id || crypto.randomUUID();
+          const values = {
+            id, title: String(item.title || '未命名备忘'), content: String(item.content || ''), raw_draft: String(item.raw_draft || item.rawDraft || ''),
+            category: item.category === '账号上下文' ? '账号上下文' : '日常杂事', tags: JSON.stringify(Array.isArray(item.tags) ? item.tags : []),
+            remind_at: item.remind_at || null, reminded_at: item.reminded_at || null, is_pinned: item.is_pinned ? 1 : 0,
+            is_archived: item.is_archived ? 1 : 0, no_ai: item.no_ai ? 1 : 0,
+            has_no_ai: Object.hasOwn(item, 'no_ai') ? 1 : 0, image_data: item.image_data || null,
+            created_at: item.created_at || item.createdAt || now, updated_at: item.updated_at || item.updatedAt || now,
+          };
+          const existing = findMemo.get(id);
+          if (!existing) {
+            insertMemo.run(values);
+            counts.added += 1;
+          } else if (values.updated_at > existing.updated_at) {
+            updateMemo.run(values);
+            counts.updated += 1;
+          } else {
+            counts.skipped += 1;
+          }
+          for (const entry of Array.isArray(item.entries) ? item.entries : []) {
+            insertEntry.run({ id: entry.id || crypto.randomUUID(), memo_id: id, content: String(entry.content || ''), created_at: entry.created_at || now });
+          }
+        }
+        return counts;
+      });
+      const counts = restore(backup.memos);
+      res.json({ ok: true, count: backup.memos.length, ...counts });
+    } catch (error) { next(error); }
+  });
 });
 
 if (process.env.NODE_ENV === 'production') {
