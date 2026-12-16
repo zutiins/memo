@@ -350,28 +350,43 @@ app.post('/api/backup/import', upload.single('file'), (req, res, next) => {
     if (!req.file) return res.status(400).json({ error: '请选择 JSON 备份文件' });
     const backup = JSON.parse(req.file.buffer.toString('utf8'));
     if (!Array.isArray(backup.memos)) return res.status(400).json({ error: '备份文件格式无效' });
-    const insert = db.prepare(`INSERT INTO memos (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,no_ai,image_data,created_at,updated_at)
-      VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@no_ai,@image_data,@created_at,@updated_at)
-      ON CONFLICT(id) DO UPDATE SET title=excluded.title,content=excluded.content,raw_draft=excluded.raw_draft,category=excluded.category,tags=excluded.tags,
-        remind_at=excluded.remind_at,reminded_at=excluded.reminded_at,is_pinned=excluded.is_pinned,is_archived=excluded.is_archived,no_ai=excluded.no_ai,image_data=excluded.image_data,updated_at=excluded.updated_at`);
-    const insertEntry = db.prepare(`INSERT INTO memo_entries(id,memo_id,content,created_at) VALUES(@id,@memo_id,@content,@created_at) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at`);
+    const findMemo = db.prepare('SELECT updated_at FROM memos WHERE id = ?');
+    const insertMemo = db.prepare(`INSERT INTO memos (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,no_ai,image_data,created_at,updated_at)
+      VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@no_ai,@image_data,@created_at,@updated_at)`);
+    const updateMemo = db.prepare(`UPDATE memos SET title=@title,content=@content,raw_draft=@raw_draft,category=@category,tags=@tags,
+      remind_at=@remind_at,reminded_at=@reminded_at,is_pinned=@is_pinned,is_archived=@is_archived,
+      no_ai=CASE WHEN @has_no_ai = 1 THEN @no_ai ELSE no_ai END,image_data=@image_data,updated_at=@updated_at WHERE id=@id`);
+    const insertEntry = db.prepare(`INSERT OR IGNORE INTO memo_entries(id,memo_id,content,created_at) VALUES(@id,@memo_id,@content,@created_at)`);
     const restore = db.transaction((items) => {
+      const counts = { added: 0, updated: 0, skipped: 0 };
       for (const item of items) {
         const now = new Date().toISOString(); const id = item.id || crypto.randomUUID();
-        insert.run({
+        const values = {
           id, title: String(item.title || '未命名备忘'), content: String(item.content || ''), raw_draft: String(item.raw_draft || item.rawDraft || ''),
           category: item.category === '账号上下文' ? '账号上下文' : '日常杂事', tags: JSON.stringify(Array.isArray(item.tags) ? item.tags : []),
           remind_at: item.remind_at || null, reminded_at: item.reminded_at || null, is_pinned: item.is_pinned ? 1 : 0,
-          is_archived: item.is_archived ? 1 : 0, no_ai: item.no_ai ? 1 : 0, image_data: item.image_data || null,
+          is_archived: item.is_archived ? 1 : 0, no_ai: item.no_ai ? 1 : 0,
+          has_no_ai: Object.hasOwn(item, 'no_ai') ? 1 : 0, image_data: item.image_data || null,
           created_at: item.created_at || item.createdAt || now, updated_at: item.updated_at || item.updatedAt || now,
-        });
+        };
+        const existing = findMemo.get(id);
+        if (!existing) {
+          insertMemo.run(values);
+          counts.added += 1;
+        } else if (values.updated_at > existing.updated_at) {
+          updateMemo.run(values);
+          counts.updated += 1;
+        } else {
+          counts.skipped += 1;
+        }
         for (const entry of Array.isArray(item.entries) ? item.entries : []) {
           insertEntry.run({ id: entry.id || crypto.randomUUID(), memo_id: id, content: String(entry.content || ''), created_at: entry.created_at || now });
         }
       }
+      return counts;
     });
-    restore(backup.memos);
-    res.json({ ok: true, count: backup.memos.length });
+    const counts = restore(backup.memos);
+    res.json({ ok: true, count: backup.memos.length, ...counts });
   } catch (error) { next(error); }
 });
 

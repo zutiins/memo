@@ -114,19 +114,46 @@ test('Markdown 备份返回可解压的 zip', async () => {
   assert.equal(res.body.subarray(0, 2).toString(), 'PK');
 });
 
-test('导入 JSON 按 ID 去重合并', async () => {
+test('B4 导入仅用较新的同 ID 备忘覆盖，并只补缺失的追加记录', async () => {
   const payload = {
     version: 1,
     memos: [
-      { id: 'fixed-id-1', title: '导入一', content: '- a', raw_draft: '原文一', category: '日常杂事', tags: ['导入'], created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' },
-      { id: 'fixed-id-1', title: '导入一（更新）', content: '- b', raw_draft: '原文一', category: '日常杂事', tags: ['导入'], created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-02T00:00:00.000Z' },
+      {
+        id: 'fixed-id-1', title: '导入一', content: '- a', raw_draft: '原文一', category: '日常杂事', tags: ['导入'],
+        no_ai: true, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-02T00:00:00.000Z',
+        entries: [{ id: 'fixed-entry-1', content: '原追加记录', created_at: '2026-01-01T01:00:00.000Z' }],
+      },
+      {
+        id: 'fixed-id-1', title: '较旧内容', content: '- old', raw_draft: '旧原文', category: '日常杂事', tags: ['旧'],
+        created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
+        entries: [
+          { id: 'fixed-entry-1', content: '不应覆盖', created_at: '2026-01-01T02:00:00.000Z' },
+          { id: 'fixed-entry-2', content: '新追加记录', created_at: '2026-01-01T03:00:00.000Z' },
+        ],
+      },
+      {
+        id: 'fixed-id-1', title: '导入一（更新）', content: '- b', raw_draft: '原文一', category: '日常杂事', tags: ['导入'],
+        created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-03T00:00:00.000Z',
+      },
     ],
   };
   const res = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(payload)), 'backup.json');
   assert.equal(res.status, 200);
+  assert.deepEqual(
+    { added: res.body.added, updated: res.body.updated, skipped: res.body.skipped },
+    { added: 1, updated: 1, skipped: 1 },
+  );
   const list = await agent.get('/api/memos').query({ q: '导入一' });
   assert.equal(list.body.memos.length, 1);
   assert.equal(list.body.memos[0].title, '导入一（更新）');
+  assert.equal(list.body.memos[0].no_ai, 1);
+  assert.deepEqual(
+    list.body.memos[0].entries.map(({ id, content }) => ({ id, content })),
+    [
+      { id: 'fixed-entry-1', content: '原追加记录' },
+      { id: 'fixed-entry-2', content: '新追加记录' },
+    ],
+  );
 });
 
 test('修改密码后其他旧会话失效，当前会话和新密码可用', async () => {
