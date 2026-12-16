@@ -156,6 +156,57 @@ test('B4 导入仅用较新的同 ID 备忘覆盖，并只补缺失的追加记�
   );
 });
 
+const tinyPng = 'data:image/png;base64,iVBORw0KGgo=';
+
+test('B5 现有版本导出的文件可以完整导回', async () => {
+  const created = await agent.post('/api/memos').send({
+    title: '现有版本导出', content: '- 正文', raw_draft: '原文', category: '日常杂事',
+    tags: ['导出'], remind_at: '2026-06-01 09:00', image_data: tinyPng,
+  });
+  assert.equal(created.status, 201);
+  const exported = await agent.get('/api/backup/json');
+  assert.equal(exported.status, 200);
+  const backup = JSON.parse(exported.text);
+  await agent.delete(`/api/memos/${created.body.memo.id}`);
+  const restored = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(backup)), 'backup.json');
+  assert.equal(restored.status, 200);
+  const list = await agent.get('/api/memos').query({ q: '现有版本导出' });
+  assert.equal(list.body.memos.length, 1);
+  assert.equal(list.body.memos[0].image_data, tinyPng);
+  assert.equal(list.body.memos[0].remind_at, '2026-06-01 09:00');
+});
+
+test('B5 旧版本导出和缺少可选字段的文件都能导入', async () => {
+  const payload = {
+    memos: [
+      { id: 'legacy-1', title: '旧版备忘', content: '- 旧内容', rawDraft: '旧原文', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'legacy-2', title: '最小备忘' },
+    ],
+  };
+  const res = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(payload)), 'backup.json');
+  assert.equal(res.status, 200);
+  const list = await agent.get('/api/memos').query({ q: '旧版备忘' });
+  assert.equal(list.body.memos.length, 1);
+  assert.equal(list.body.memos[0].raw_draft, '旧原文');
+  const minimal = await agent.get('/api/memos').query({ q: '最小备忘' });
+  assert.equal(minimal.body.memos.length, 1);
+});
+
+test('B5 任一条不合法时整批回滚并说明原因', async () => {
+  const before = await agent.get('/api/memos').query({ q: 'B5 回滚' });
+  const payload = {
+    memos: [
+      { id: 'b5-rollback', title: 'B5 回滚', content: '- 不应写入', updated_at: '2026-01-01T00:00:00.000Z' },
+      { id: 'b5-bad', title: '坏数据', tags: '不是数组' },
+    ],
+  };
+  const res = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(payload)), 'backup.json');
+  assert.equal(res.status, 400);
+  assert.match(res.body.error, /第 2 条备忘的 tags 必须是数组/);
+  const after = await agent.get('/api/memos').query({ q: 'B5 回滚' });
+  assert.equal(after.body.memos.length, before.body.memos.length);
+});
+
 test('修改密码后其他旧会话失效，当前会话和新密码可用', async () => {
   const otherSession = request.agent(app);
   const otherLogin = await otherSession.post('/api/auth/login').send({ password: process.env.APP_PASSWORD });

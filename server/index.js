@@ -60,6 +60,76 @@ function normalizeImage(imageData) {
   return text;
 }
 
+function isValidImageData(value) {
+  return typeof value === 'string'
+    && /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value)
+    && Buffer.byteLength(value, 'utf8') <= 10 * 1024 * 1024;
+}
+
+function isValidBackupTime(value) {
+  return typeof value === 'string' && Number.isNaN(Date.parse(value)) === false;
+}
+
+/** B5：导入前整批校验；只校验已存在的字段，缺少可选字段不算错误，未知字段忽略。 */
+function validateBackup(backup) {
+  if (typeof backup !== 'object' || backup === null || Array.isArray(backup)) return ['备份顶层必须是 JSON 对象'];
+  if (!Array.isArray(backup.memos)) return ['备份文件无效：memos 必须是数组'];
+  const errors = [];
+  const timeFields = ['remind_at', 'reminded_at', 'created_at', 'createdAt', 'updated_at', 'updatedAt'];
+  const stringFields = ['title', 'content', 'raw_draft', 'rawDraft', 'category'];
+  const flagFields = ['is_pinned', 'is_archived', 'no_ai'];
+  backup.memos.forEach((item, index) => {
+    const label = `第 ${index + 1} 条备忘`;
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      errors.push(`${label}必须是对象`);
+      return;
+    }
+    if (item.id !== undefined && (typeof item.id !== 'string' || !item.id.trim())) errors.push(`${label}的 id 必须是非空字符串`);
+    for (const field of stringFields) {
+      if (item[field] !== undefined && typeof item[field] !== 'string') errors.push(`${label}的 ${field} 必须是字符串`);
+    }
+    if (typeof item.title === 'string' && item.title.length > 300) errors.push(`${label}的标题超过 300 字符`);
+    for (const field of timeFields) {
+      const value = item[field];
+      if (value === undefined || value === null) continue;
+      if (!isValidBackupTime(value)) errors.push(`${label}的 ${field} 不是有效时间`);
+    }
+    if (item.tags !== undefined) {
+      if (!Array.isArray(item.tags)) errors.push(`${label}的 tags 必须是数组`);
+      else item.tags.forEach((tag, tagIndex) => {
+        if (typeof tag !== 'string') errors.push(`${label}的 tags[${tagIndex}] 必须是字符串`);
+        else if (tag.length > 100) errors.push(`${label}的 tags[${tagIndex}] 超过 100 字符`);
+      });
+    }
+    for (const field of flagFields) {
+      const value = item[field];
+      if (value === undefined) continue;
+      if (typeof value !== 'boolean' && value !== 0 && value !== 1) errors.push(`${label}的 ${field} 必须是布尔值或 0/1`);
+    }
+    if (item.image_data !== undefined && item.image_data !== null && !isValidImageData(item.image_data)) {
+      errors.push(`${label}的图片无效（仅支持 PNG、JPEG、WebP、GIF 且不超过 10MB）`);
+    }
+    if (item.entries !== undefined) {
+      if (!Array.isArray(item.entries)) {
+        errors.push(`${label}的 entries 必须是数组`);
+      } else {
+        item.entries.forEach((entry, entryIndex) => {
+          const entryLabel = `${label}的追加记录 #${entryIndex + 1}`;
+          if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+            errors.push(`${entryLabel}必须是对象`);
+            return;
+          }
+          if (entry.id !== undefined && (typeof entry.id !== 'string' || !entry.id.trim())) errors.push(`${entryLabel}的 id 必须是非空字符串`);
+          if (entry.content !== undefined && typeof entry.content !== 'string') errors.push(`${entryLabel}的 content 必须是字符串`);
+          if (typeof entry.content === 'string' && entry.content.length > 10000) errors.push(`${entryLabel}的内容超过 10000 字符`);
+          if (entry.created_at !== undefined && entry.created_at !== null && !isValidBackupTime(entry.created_at)) errors.push(`${entryLabel}的 created_at 不是有效时间`);
+        });
+      }
+    }
+  });
+  return errors;
+}
+
 function createMemo(payload, { external = false } = {}) {
   const now = new Date().toISOString();
   const memo = {
@@ -349,7 +419,11 @@ app.post('/api/backup/import', upload.single('file'), (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: '请选择 JSON 备份文件' });
     const backup = JSON.parse(req.file.buffer.toString('utf8'));
-    if (!Array.isArray(backup.memos)) return res.status(400).json({ error: '备份文件格式无效' });
+    const errors = validateBackup(backup);
+    if (errors.length) {
+      const detail = errors.slice(0, 5).join('；') + (errors.length > 5 ? `（另有 ${errors.length - 5} 个问题）` : '');
+      return res.status(400).json({ error: `导入校验失败，整批已拒绝：${detail}` });
+    }
     const findMemo = db.prepare('SELECT updated_at FROM memos WHERE id = ?');
     const insertMemo = db.prepare(`INSERT INTO memos (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,no_ai,image_data,created_at,updated_at)
       VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@no_ai,@image_data,@created_at,@updated_at)`);
