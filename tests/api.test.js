@@ -89,6 +89,20 @@ test('JSON 备份包含原文且不包含密钥', async () => {
   assert.doesNotMatch(res.text, /apiKey/i);
 });
 
+test('自动备份开关可以保存并重新读取', async () => {
+  const enabled = await agent.put('/api/settings').send({ backupEnabled: true });
+  assert.equal(enabled.status, 200);
+  const enabledSettings = await agent.get('/api/settings');
+  assert.equal(enabledSettings.status, 200);
+  assert.equal(enabledSettings.body.backup.enabled, true);
+
+  const disabled = await agent.put('/api/settings').send({ backupEnabled: false });
+  assert.equal(disabled.status, 200);
+  const disabledSettings = await agent.get('/api/settings');
+  assert.equal(disabledSettings.status, 200);
+  assert.equal(disabledSettings.body.backup.enabled, false);
+});
+
 test('Markdown 备份返回可解压的 zip', async () => {
   const res = await agent.get('/api/backup/markdown').buffer(true).parse((response, callback) => {
     const chunks = [];

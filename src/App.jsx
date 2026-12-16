@@ -219,7 +219,21 @@ function SettingsDrawer({ open, onClose, onImported }) {
     if (!open) return;
     api('/api/tags').then((data) => setAllTags(data.tags.map((item) => [item.name, item.count]))).catch(() => setAllTags([]));
   }, [open, status]);
-  async function save() { try { await api('/api/settings', { method: 'PUT', body: JSON.stringify(form) }); setStatus('配置已保存'); } catch (err) { setStatus(err.message); } }
+  async function save() {
+    try {
+      const { backup, ...settings } = form;
+      await api('/api/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...settings,
+          backupEnabled: Boolean(backup?.enabled),
+        }),
+      });
+      setStatus('配置已保存');
+    } catch (err) {
+      setStatus(err.message);
+    }
+  }
   async function test() { setStatus('正在测试连接……'); try { const result = await api('/api/settings/test', { method: 'POST' }); setStatus(`连接成功：${result.message}`); } catch (err) { setStatus(`连接失败：${err.message}`); } }
   async function testReminder() { try { await api('/api/settings/reminder-test', { method: 'POST' }); setStatus('提醒测试已发送'); } catch (err) { setStatus(`提醒测试失败：${err.message}`); } }
   async function rotateToken() { try { const result = await api('/api/settings/external-token', { method: 'POST' }); setExternalToken(result.token); setStatus('新 Token 已生成；请立即复制保存，关闭设置后将不再显示。'); } catch (err) { setStatus(err.message); } }
