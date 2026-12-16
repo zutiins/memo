@@ -14,6 +14,7 @@ import { getBackupConfig, runBackup, startBackupLoop } from './backup.js';
 import { buildExternalMemo, getExternalToken, requireExternalToken, rotateExternalToken } from './external.js';
 import { createFailureLimiter } from './rate-limit.js';
 import { buildAiSearchContext, pickAiSearchResults } from './ai-search.js';
+import { isValidIsoDateTime, normalizeShanghaiMinute } from './datetime.js';
 
 if (!process.env.APP_PASSWORD || !process.env.SESSION_SECRET) throw new Error('APP_PASSWORD 和 SESSION_SECRET 必须在 .env 中配置');
 
@@ -45,9 +46,9 @@ function normalizeReminder(value) {
   if (value === null || value === undefined || value === '') return null;
   const text = String(value).trim();
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(text)) throw Object.assign(new Error('提醒时间格式应为 YYYY-MM-DD HH:mm'), { status: 400 });
-  const date = new Date(`${text.replace(' ', 'T')}:00+08:00`);
-  if (Number.isNaN(date.getTime())) throw Object.assign(new Error('提醒时间无效'), { status: 400 });
-  return text;
+  const normalized = normalizeShanghaiMinute(text);
+  if (!normalized) throw Object.assign(new Error('提醒时间无效：该日期或时间不存在'), { status: 400 });
+  return normalized;
 }
 
 function normalizeImage(imageData) {
@@ -67,7 +68,7 @@ function isValidImageData(value) {
 }
 
 function isValidBackupTime(value) {
-  return typeof value === 'string' && Number.isNaN(Date.parse(value)) === false;
+  return isValidIsoDateTime(value);
 }
 
 /** B5：导入前整批校验；只校验已存在的字段，缺少可选字段不算错误，未知字段忽略。 */
@@ -92,6 +93,10 @@ function validateBackup(backup) {
     for (const field of timeFields) {
       const value = item[field];
       if (value === undefined || value === null) continue;
+      if (field === 'remind_at') {
+        if (normalizeShanghaiMinute(value) === null) errors.push(`${label}的 remind_at 不是有效的 YYYY-MM-DD HH:mm 时间`);
+        continue;
+      }
       if (!isValidBackupTime(value)) errors.push(`${label}的 ${field} 不是有效时间`);
     }
     if (item.tags !== undefined) {

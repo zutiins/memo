@@ -1,13 +1,11 @@
 import { getSetting, shanghaiNow } from './db.js';
+import { normalizeShanghaiMinute } from './datetime.js';
 
 export const DEFAULT_SYSTEM_PROMPT = `你是一个严谨的中文备忘录整理助手。请保留原始信息，不得虚构账号、邮箱、日期、金额、续费信息或提醒时间。严格返回 JSON 对象，字段为 title、content、category、tags、remind_at。category 只能是“账号上下文”或“日常杂事”，tags 为 2 到 4 个简短关键词，content 使用 Markdown 列表。若原文或图片中包含明确的到期、续费、预约或截止时间，将 remind_at 转换为 YYYY-MM-DD HH:mm；若日期或时间不明确、或不存在此类信息，remind_at 必须为 null。`;
 
 function normalizeRemindAt(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const text = String(value).trim();
-  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(text)) return null;
-  const parsed = new Date(text.replace(' ', 'T'));
-  return Number.isNaN(parsed.getTime()) ? null : text;
+  // B6：AI 返回不存在的日期（如 2026-02-31）时置空，不让整条备忘保存失败。
+  return normalizeShanghaiMinute(value);
 }
 
 function parseJsonContent(content) {

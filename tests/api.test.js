@@ -207,6 +207,43 @@ test('B5 任一条不合法时整批回滚并说明原因', async () => {
   assert.equal(after.body.memos.length, before.body.memos.length);
 });
 
+test('B6 无效提醒日期被接口拒绝，数据库中已有无效时间只报告数量', async () => {
+  const invalidDate = await agent.post('/api/memos').send({ title: '无效提醒', content: '测试', remind_at: '2026-02-31 09:00' });
+  assert.equal(invalidDate.status, 400);
+  const invalidTime = await agent.post('/api/memos').send({ title: '无效时间', content: '测试', remind_at: '2026-06-01 24:00' });
+  assert.equal(invalidTime.status, 400);
+  const { db } = await import('../server/db.js');
+  const { normalizeShanghaiMinute } = await import('../server/datetime.js');
+  db.prepare("INSERT INTO memos (id,title,content,raw_draft,category,remind_at,created_at,updated_at) VALUES ('invalid-existing','已有无效时间','测试','','日常杂事','2026-02-31 09:00','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')").run();
+  const invalidCount = db.prepare('SELECT remind_at FROM memos WHERE remind_at IS NOT NULL').all()
+    .filter(({ remind_at }) => normalizeShanghaiMinute(remind_at) === null).length;
+  assert.equal(invalidCount, 1);
+  const untouched = db.prepare('SELECT remind_at FROM memos WHERE id = ?').get('invalid-existing');
+  assert.equal(untouched.remind_at, '2026-02-31 09:00');
+});
+
+test('B6 AI 返回无效提醒日期时置空，有效时间保留', async () => {
+  await agent.put('/api/settings').send({ baseUrl: 'http://ai-test.invalid/v1', apiKey: 'test-key', model: 'test-model' });
+  const realFetch = globalThis.fetch;
+  const fakeAiJson = (remindAt) => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify({ title: 'AI 整理', content: '- 内容', category: '日常杂事', tags: ['测试'], remind_at: remindAt }) } }],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  try {
+    globalThis.fetch = async () => fakeAiJson('2026-02-31 09:00');
+    const invalid = await agent.post('/api/ai/polish').send({ rawDraft: '草稿', instruction: '' });
+    assert.equal(invalid.status, 200);
+    assert.equal(invalid.body.remind_at, null);
+    assert.equal(invalid.body.title, 'AI 整理');
+    globalThis.fetch = async () => fakeAiJson('2026-03-01 09:00');
+    const valid = await agent.post('/api/ai/polish').send({ rawDraft: '草稿', instruction: '' });
+    assert.equal(valid.status, 200);
+    assert.equal(valid.body.remind_at, '2026-03-01 09:00');
+  } finally {
+    globalThis.fetch = realFetch;
+    await agent.put('/api/settings').send({ baseUrl: '', apiKey: '', model: '', clearApiKey: true });
+  }
+});
+
 test('修改密码后其他旧会话失效，当前会话和新密码可用', async () => {
   const otherSession = request.agent(app);
   const otherLogin = await otherSession.post('/api/auth/login').send({ password: process.env.APP_PASSWORD });
