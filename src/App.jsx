@@ -188,6 +188,7 @@ function MemoCard({ memo, query, onEdit, onDelete, onTogglePin, onToggleArchive,
   const [rawOpen, setRawOpen] = useState(false);
   const [entriesOpen, setEntriesOpen] = useState(false);
   const [entryInput, setEntryInput] = useState('');
+  const [entryBusy, setEntryBusy] = useState(false);
   const relative = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
   const days = Math.round((new Date(memo.updated_at) - Date.now()) / 86400000);
   return <article className="soft-card animate-rise p-5 sm:p-6">
@@ -196,7 +197,7 @@ function MemoCard({ memo, query, onEdit, onDelete, onTogglePin, onToggleArchive,
     {memo.image_data && <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={memo.image_data} alt="备忘图片" className="max-h-72 w-full object-contain"/></div>}
     <div className="mt-4 flex flex-wrap gap-2">{memo.tags.map((tag) => <span key={tag} className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700"># <Highlight text={tag} term={query}/></span>)}</div>
     <button onClick={() => setEntriesOpen(!entriesOpen)} className={`mt-3 inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs ${(memo.entries || []).length ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500 hover:bg-slate-50'}`}><Clock size={13}/>追加记录{(memo.entries || []).length ? ` ${memo.entries.length} 条` : ''}{entriesOpen ? <ChevronUp size={12}/> : <ChevronDown size={12}/>}</button>
-    {entriesOpen && <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">{(memo.entries || []).map((entry) => <div key={entry.id} className="flex items-start gap-2 rounded-lg bg-white p-3 text-sm"><div className="min-w-0 flex-1"><div className="mb-1 text-[11px] text-slate-400">{entry.created_at}</div><p className="whitespace-pre-wrap leading-6 text-slate-700">{entry.content}</p></div><button onClick={() => onDeleteEntry(memo, entry)} title="删除记录" className="rounded p-1 text-slate-300 hover:text-rose-500"><Trash2 size={13}/></button></div>)}<form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (entryInput.trim()) { onAddEntry(memo, entryInput.trim()); setEntryInput(''); } }}><input value={entryInput} onChange={(e) => setEntryInput(e.target.value)} placeholder="追加一条记录…" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400"/><button className="rounded-lg bg-slate-900 px-3 text-xs text-white">添加</button></form></div>}
+    {entriesOpen && <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">{(memo.entries || []).map((entry) => <div key={entry.id} className="flex items-start gap-2 rounded-lg bg-white p-3 text-sm"><div className="min-w-0 flex-1"><div className="mb-1 text-[11px] text-slate-400">{entry.created_at}</div><p className="whitespace-pre-wrap leading-6 text-slate-700">{entry.content}</p></div><button onClick={() => onDeleteEntry(memo, entry)} title="删除记录" className="rounded p-1 text-slate-300 hover:text-rose-500"><Trash2 size={13}/></button></div>)}<form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); const content = entryInput.trim(); if (!content || entryBusy) return; setEntryBusy(true); try { await onAddEntry(memo, content); setEntryInput(''); } finally { setEntryBusy(false); } }}><input value={entryInput} onChange={(e) => setEntryInput(e.target.value)} disabled={entryBusy} placeholder="追加一条记录…" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none disabled:bg-slate-100 focus:border-indigo-400"/><button disabled={entryBusy} className="rounded-lg bg-slate-900 px-3 text-xs text-white disabled:opacity-60">{entryBusy ? '添加中…' : '添加'}</button></form></div>}
     {rawOpen && <div className="mt-4 rounded-xl bg-slate-50 p-4 text-sm leading-6 text-slate-500"><Highlight text={memo.raw_draft || '没有保留原始草稿'} term={query}/></div>}
     <div className="mt-5 flex flex-wrap items-center gap-1 border-t border-slate-100 pt-4 text-xs">
       <button onClick={() => setRawOpen(!rawOpen)} className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-slate-500 hover:bg-slate-50">{rawOpen ? <ChevronUp size={14}/> : <ChevronDown size={14}/>}查看原文</button>
@@ -319,12 +320,6 @@ function Workspace({ onLogout }) {
   const [editing, setEditing] = useState(null);
   const [error, setError] = useState('');
   const searchRef = useRef(null);
-  async function togglePin(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ is_pinned: !memo.is_pinned }) }); load(); }
-  async function toggleArchive(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ is_archived: !memo.is_archived }) }); load(); }
-  async function toggleNoAi(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ no_ai: !memo.no_ai }) }); load(); }
-  async function addEntry(memo, content) { await api(`/api/memos/${memo.id}/entries`, { method: 'POST', body: JSON.stringify({ content }) }); load(); }
-  async function deleteEntry(memo, entry) { await api(`/api/memos/${memo.id}/entries/${entry.id}`, { method: 'DELETE' }); load(); }
-
   const load = useCallback(async () => {
     try {
       const params = new URLSearchParams();
@@ -336,6 +331,27 @@ function Workspace({ onLogout }) {
     } catch (err) { setError(err.message); }
   }, [category, tag, query, aiMode]);
 
+  // Keep both normal-list and AI-search results in sync when timeline entries change.
+  function patchMemoEntries(memoId, updater) {
+    const patch = (list) => list.map((item) => item.id === memoId ? { ...item, entries: updater(item.entries || []) } : item);
+    setMemos(patch);
+    setAiResults(patch);
+  }
+
+  async function togglePin(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ is_pinned: !memo.is_pinned }) }); await load(); }
+  async function toggleArchive(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ is_archived: !memo.is_archived }) }); await load(); }
+  async function toggleNoAi(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ no_ai: !memo.no_ai }) }); await load(); }
+  async function addEntry(memo, content) {
+    const result = await api(`/api/memos/${memo.id}/entries`, { method: 'POST', body: JSON.stringify({ content }) });
+    if (result?.entry) patchMemoEntries(memo.id, (entries) => [...entries, result.entry]);
+    await load();
+  }
+  async function deleteEntry(memo, entry) {
+    await api(`/api/memos/${memo.id}/entries/${entry.id}`, { method: 'DELETE' });
+    patchMemoEntries(memo.id, (entries) => entries.filter((item) => item.id !== entry.id));
+    await load();
+  }
+
   useEffect(() => { const timer = setTimeout(load, 120); return () => clearTimeout(timer); }, [load]);
   useEffect(() => { const handler = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchRef.current?.focus(); } }; window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler); }, []);
 
@@ -345,7 +361,7 @@ function Workspace({ onLogout }) {
   }
 
   const visibleMemos = useMemo(() => aiMode && aiIds ? aiResults : memos, [memos, aiMode, aiIds, aiResults]);
-  async function remove(memo) { if (!window.confirm(`确定删除“${memo.title}”吗？`)) return; await api(`/api/memos/${memo.id}`, { method: 'DELETE' }); load(); }
+  async function remove(memo) { if (!window.confirm(`确定删除“${memo.title}”吗？`)) return; await api(`/api/memos/${memo.id}`, { method: 'DELETE' }); await load(); }
   async function logout() { await api('/api/auth/logout', { method: 'POST' }); onLogout(); }
 
   return <div className="min-h-screen bg-[#f7f8fb] pb-20 md:pb-0">
