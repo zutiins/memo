@@ -11,6 +11,7 @@ process.env.SESSION_SECRET = 'test-session-secret-value-1234567890';
 process.env.DATABASE_PATH = path.join(tmpDir, 'test.sqlite');
 
 const { default: app } = await import('../server/index.js');
+const { resetFailureCounters } = await import('../server/rate-limit.js');
 const request = (await import('supertest')).default;
 
 let agent;
@@ -146,4 +147,20 @@ test('登出后会话失效', async () => {
   await agent.post('/api/auth/logout');
   const res = await agent.get('/api/memos');
   assert.equal(res.status, 401);
+});
+
+test('登录失败达到阈值后被限速', async () => {
+  resetFailureCounters();
+  const isolated = request(app);
+  for (let i = 0; i < 10; i += 1) {
+    const failed = await isolated.post('/api/auth/login').send({ password: `obviously-fake-${i}` });
+    assert.equal(failed.status, 401);
+  }
+  const blocked = await isolated.post('/api/auth/login').send({ password: 'obviously-fake-final' });
+  assert.equal(blocked.status, 429);
+});
+
+test('未登录的大 JSON 请求在鉴权前被限制', async () => {
+  const response = await request(app).post('/api/memos').send({ content: 'x'.repeat(101 * 1024) });
+  assert.equal([401, 413].includes(response.status), true);
 });

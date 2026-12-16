@@ -12,15 +12,28 @@ import { chatCompletion, DEFAULT_SYSTEM_PROMPT, getAiConfig, polishDraft } from 
 import { getReminderConfig, sendReminder, startReminderLoop } from './reminder.js';
 import { getBackupConfig, runBackup, startBackupLoop } from './backup.js';
 import { buildExternalMemo, getExternalToken, requireExternalToken, rotateExternalToken } from './external.js';
+import { createFailureLimiter } from './rate-limit.js';
 
 if (!process.env.APP_PASSWORD || !process.env.SESSION_SECRET) throw new Error('APP_PASSWORD 和 SESSION_SECRET 必须在 .env 中配置');
 
 const app = express();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 const dirname = path.dirname(fileURLToPath(import.meta.url));
+const jsonDefault = express.json({ limit: '100kb' });
+const jsonLarge = express.json({ limit: '15mb' });
+const loginLimiter = createFailureLimiter();
+const passwordLimiter = createFailureLimiter();
+const externalLimiter = createFailureLimiter({ max: 30 });
 app.disable('x-powered-by');
-app.use(express.json({ limit: '15mb' }));
+// The app is reached through Cloudflare Tunnel, which connects locally. Trust only
+// the local hop so req.ip may use the forwarded client address safely.
+app.set('trust proxy', (ip) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip));
 app.use(cookieParser());
+app.use((req, res, next) => {
+  const needsLargeBody = (req.method === 'POST' && req.path === '/api/ai/polish')
+    || ((req.method === 'POST' || req.method === 'PUT') && /^\/api\/memos(?:\/[^/]+)?$/.test(req.path));
+  return needsLargeBody ? next() : jsonDefault(req, res, next);
+});
 
 function attachEntries(memos) {
   const entries = entriesForMemoIds(memos.map((memo) => memo.id));
@@ -77,25 +90,45 @@ function getMemo(id) {
 
 // External API is independent from browser cookie authentication.
 app.post('/api/external/memos', requireExternalToken, async (req, res, next) => {
+  if (externalLimiter.blocked(req)) return res.status(429).json({ error: '外部录入请求过多，请 15 分钟后再试' });
   try {
     const result = await buildExternalMemo(req.body?.text, Boolean(req.body?.auto_polish));
     const memo = createMemo(result, { external: true });
+    externalLimiter.clear(req);
     res.status(201).json({ memo });
-  } catch (error) { next(error); }
+  } catch (error) {
+    externalLimiter.failed(req);
+    next(error);
+  }
 });
 
 app.post('/api/auth/login', (req, res) => {
-  if (!verifyPassword(req.body?.password)) return res.status(401).json({ error: '密码错误' });
+  if (loginLimiter.blocked(req)) return res.status(429).json({ error: '尝试次数过多，请 15 分钟后再试' });
+  if (!verifyPassword(req.body?.password)) {
+    loginLimiter.failed(req);
+    return res.status(401).json({ error: '密码错误' });
+  }
+  loginLimiter.clear(req);
   issueSession(res, Boolean(req.body?.remember));
   res.json({ ok: true });
 });
 app.post('/api/auth/logout', (_req, res) => { clearSession(res); res.json({ ok: true }); });
 app.get('/api/auth/session', requireAuth, (_req, res) => res.json({ authenticated: true }));
 app.use('/api', requireAuth);
+app.use((req, res, next) => {
+  const needsLargeBody = (req.method === 'POST' && req.path === '/api/ai/polish')
+    || ((req.method === 'POST' || req.method === 'PUT') && /^\/api\/memos(?:\/[^/]+)?$/.test(req.path));
+  return needsLargeBody ? jsonLarge(req, res, next) : next();
+});
 
 app.put('/api/auth/password', (req, res) => {
+  if (passwordLimiter.blocked(req)) return res.status(429).json({ error: '尝试次数过多，请 15 分钟后再试' });
   const { currentPassword, newPassword } = req.body || {};
-  if (!verifyPassword(currentPassword || '')) return res.status(401).json({ error: '当前密码不正确' });
+  if (!verifyPassword(currentPassword || '')) {
+    passwordLimiter.failed(req);
+    return res.status(401).json({ error: '当前密码不正确' });
+  }
+  passwordLimiter.clear(req);
   if (typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 200) return res.status(400).json({ error: '新密码长度需为 12–200 个字符' });
   changePassword(newPassword); issueSession(res, Boolean(req.body?.remember)); res.json({ ok: true });
 });
