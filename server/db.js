@@ -49,6 +49,8 @@ addColumnIfMissing('memos', 'reminded_at', 'TEXT');
 addColumnIfMissing('memos', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
 addColumnIfMissing('memos', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
 addColumnIfMissing('memos', 'image_data', 'TEXT');
+// v3：允许单条备忘退出 AI 搜索与后续 AI 问答。
+addColumnIfMissing('memos', 'no_ai', 'INTEGER NOT NULL DEFAULT 0');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS memo_entries (
@@ -98,6 +100,7 @@ export function parseMemo(row) {
     tags: Array.isArray(tags) ? tags : [],
     is_pinned: Number(row.is_pinned) ? 1 : 0,
     is_archived: Number(row.is_archived) ? 1 : 0,
+    no_ai: Number(row.no_ai) ? 1 : 0,
     remind_at: row.remind_at || null,
     reminded_at: row.reminded_at || null,
   };

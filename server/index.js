@@ -13,6 +13,7 @@ import { getReminderConfig, sendReminder, startReminderLoop } from './reminder.j
 import { getBackupConfig, runBackup, startBackupLoop } from './backup.js';
 import { buildExternalMemo, getExternalToken, requireExternalToken, rotateExternalToken } from './external.js';
 import { createFailureLimiter } from './rate-limit.js';
+import { buildAiSearchContext, pickAiSearchResults } from './ai-search.js';
 
 if (!process.env.APP_PASSWORD || !process.env.SESSION_SECRET) throw new Error('APP_PASSWORD 和 SESSION_SECRET 必须在 .env 中配置');
 
@@ -72,13 +73,14 @@ function createMemo(payload, { external = false } = {}) {
     reminded_at: null,
     is_pinned: payload.is_pinned ? 1 : 0,
     is_archived: payload.is_archived ? 1 : 0,
+    no_ai: payload.no_ai ? 1 : 0,
     image_data: normalizeImage(payload.image_data),
     created_at: payload.created_at || now,
     updated_at: now,
   };
   db.prepare(`INSERT INTO memos
-    (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,image_data,created_at,updated_at)
-    VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@image_data,@created_at,@updated_at)`)
+    (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,no_ai,image_data,created_at,updated_at)
+    VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@no_ai,@image_data,@created_at,@updated_at)`)
     .run({ ...memo, tags: JSON.stringify(memo.tags) });
   return { ...memo, entries: [], polished: external ? payload.polished : undefined, warning: external ? payload.warning : undefined };
 }
@@ -209,13 +211,14 @@ app.put('/api/memos/:id', (req, res, next) => {
       remind_at: body.remind_at === undefined ? existing.remind_at : normalizeReminder(body.remind_at),
       is_pinned: body.is_pinned === undefined ? existing.is_pinned : (body.is_pinned ? 1 : 0),
       is_archived: body.is_archived === undefined ? existing.is_archived : (body.is_archived ? 1 : 0),
+      no_ai: body.no_ai === undefined ? existing.no_ai : (body.no_ai ? 1 : 0),
       image_data: body.image_data === undefined ? existing.image_data : normalizeImage(body.image_data),
       updated_at: new Date().toISOString(),
     };
     const reminderChanged = memo.remind_at !== existing.remind_at;
     db.prepare(`UPDATE memos SET title=@title,content=@content,raw_draft=@raw_draft,category=@category,tags=@tags,
       remind_at=@remind_at, reminded_at=CASE WHEN ? THEN NULL ELSE reminded_at END,
-      is_pinned=@is_pinned,is_archived=@is_archived,image_data=@image_data,updated_at=@updated_at WHERE id=@id`)
+      is_pinned=@is_pinned,is_archived=@is_archived,no_ai=@no_ai,image_data=@image_data,updated_at=@updated_at WHERE id=@id`)
       .run({ ...memo, tags: JSON.stringify(memo.tags) }, reminderChanged ? 1 : 0);
     res.json({ memo: getMemo(memo.id) });
   } catch (error) { next(error); }
@@ -256,15 +259,19 @@ app.post('/api/ai/polish', async (req, res, next) => {
 
 app.post('/api/ai/search', async (req, res, next) => {
   try {
-    const memos = attachEntries(db.prepare('SELECT * FROM memos ORDER BY is_pinned DESC,updated_at DESC LIMIT 200').all().map(parseMemo));
-    if (!memos.length) return res.json({ ids: [] });
+    const query = String(req.body?.query || '').trim();
+    if (!query) return res.json({ ids: [], memos: [] });
+    const memos = attachEntries(db.prepare('SELECT * FROM memos WHERE no_ai = 0 ORDER BY is_pinned DESC,updated_at DESC LIMIT 200').all().map(parseMemo));
+    if (!memos.length) return res.json({ ids: [], memos: [] });
+    const context = buildAiSearchContext(memos);
+    if (!context.length) return res.json({ ids: [], memos: [] });
     const result = await chatCompletion([
       { role: 'system', content: '你是备忘录语义检索助手。根据查询返回最相关的记录 ID，严格输出 JSON：{"ids":["id1"]}，最多 10 条，不得返回输入中不存在的 ID。追加记录是时间线内容，也需要检索。' },
-      { role: 'user', content: `查询：${String(req.body?.query || '')}\n\n备忘：\n${JSON.stringify(memos)}` },
+      { role: 'user', content: `查询：${query}\n\n备忘：\n${JSON.stringify(context)}` },
     ], { json: true });
     const parsed = JSON.parse(String(result).replace(/^```json\s*/i, '').replace(/```$/i, '').trim());
-    const allowed = new Set(memos.map((memo) => memo.id));
-    res.json({ ids: (parsed.ids || []).filter((id) => allowed.has(id)).slice(0, 10) });
+    const hits = pickAiSearchResults(memos, parsed.ids);
+    res.json({ ids: hits.map((memo) => memo.id), memos: hits });
   } catch (error) { next(error); }
 });
 
@@ -343,10 +350,10 @@ app.post('/api/backup/import', upload.single('file'), (req, res, next) => {
     if (!req.file) return res.status(400).json({ error: '请选择 JSON 备份文件' });
     const backup = JSON.parse(req.file.buffer.toString('utf8'));
     if (!Array.isArray(backup.memos)) return res.status(400).json({ error: '备份文件格式无效' });
-    const insert = db.prepare(`INSERT INTO memos (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,image_data,created_at,updated_at)
-      VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@image_data,@created_at,@updated_at)
+    const insert = db.prepare(`INSERT INTO memos (id,title,content,raw_draft,category,tags,remind_at,reminded_at,is_pinned,is_archived,no_ai,image_data,created_at,updated_at)
+      VALUES (@id,@title,@content,@raw_draft,@category,@tags,@remind_at,@reminded_at,@is_pinned,@is_archived,@no_ai,@image_data,@created_at,@updated_at)
       ON CONFLICT(id) DO UPDATE SET title=excluded.title,content=excluded.content,raw_draft=excluded.raw_draft,category=excluded.category,tags=excluded.tags,
-        remind_at=excluded.remind_at,reminded_at=excluded.reminded_at,is_pinned=excluded.is_pinned,is_archived=excluded.is_archived,image_data=excluded.image_data,updated_at=excluded.updated_at`);
+        remind_at=excluded.remind_at,reminded_at=excluded.reminded_at,is_pinned=excluded.is_pinned,is_archived=excluded.is_archived,no_ai=excluded.no_ai,image_data=excluded.image_data,updated_at=excluded.updated_at`);
     const insertEntry = db.prepare(`INSERT INTO memo_entries(id,memo_id,content,created_at) VALUES(@id,@memo_id,@content,@created_at) ON CONFLICT(id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at`);
     const restore = db.transaction((items) => {
       for (const item of items) {
@@ -355,7 +362,7 @@ app.post('/api/backup/import', upload.single('file'), (req, res, next) => {
           id, title: String(item.title || '未命名备忘'), content: String(item.content || ''), raw_draft: String(item.raw_draft || item.rawDraft || ''),
           category: item.category === '账号上下文' ? '账号上下文' : '日常杂事', tags: JSON.stringify(Array.isArray(item.tags) ? item.tags : []),
           remind_at: item.remind_at || null, reminded_at: item.reminded_at || null, is_pinned: item.is_pinned ? 1 : 0,
-          is_archived: item.is_archived ? 1 : 0, image_data: item.image_data || null,
+          is_archived: item.is_archived ? 1 : 0, no_ai: item.no_ai ? 1 : 0, image_data: item.image_data || null,
           created_at: item.created_at || item.createdAt || now, updated_at: item.updated_at || item.updatedAt || now,
         });
         for (const entry of Array.isArray(item.entries) ? item.entries : []) {

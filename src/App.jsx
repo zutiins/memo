@@ -85,6 +85,7 @@ function Composer({ onSaved, editing, onCancelEdit }) {
   const [instruction, setInstruction] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
+  const [noAi, setNoAi] = useState(false);
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -92,10 +93,11 @@ function Composer({ onSaved, editing, onCancelEdit }) {
     setDraft(editing.raw_draft || '');
     setImageData(editing.image_data || '');
     setPolished({ title: editing.title, content: editing.content, category: editing.category, tags: editing.tags || [], remind_at: editing.remind_at || null });
+    setNoAi(Boolean(editing.no_ai));
     inputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [editing]);
 
-  function reset() { setDraft(''); setPolished(null); setImageData(''); setInstruction(''); setMessage(''); onCancelEdit?.(); }
+  function reset() { setDraft(''); setPolished(null); setImageData(''); setInstruction(''); setNoAi(false); setMessage(''); onCancelEdit?.(); }
 
   function loadImage(file) {
     if (!file) return;
@@ -126,7 +128,7 @@ function Composer({ onSaved, editing, onCancelEdit }) {
     if (!draft.trim()) return;
     setLoading(true);
     try {
-      await api('/api/memos', { method: 'POST', body: JSON.stringify({ title: (draft.trim().split('\n')[0] || '图片备忘').slice(0, 40), content: draft || '图片备忘', raw_draft: draft, category: '日常杂事', tags: [], image_data: imageData || null }) });
+      await api('/api/memos', { method: 'POST', body: JSON.stringify({ title: (draft.trim().split('\n')[0] || '图片备忘').slice(0, 40), content: draft || '图片备忘', raw_draft: draft, category: '日常杂事', tags: [], no_ai: noAi, image_data: imageData || null }) });
       reset(); onSaved();
     } catch (err) { setMessage(err.message); }
     finally { setLoading(false); }
@@ -136,7 +138,7 @@ function Composer({ onSaved, editing, onCancelEdit }) {
     if (!polished?.title.trim()) return;
     setLoading(true);
     try {
-      const payload = { ...polished, raw_draft: draft, image_data: imageData || null };
+      const payload = { ...polished, raw_draft: draft, no_ai: noAi, image_data: imageData || null };
       await api(editing ? `/api/memos/${editing.id}` : '/api/memos', { method: editing ? 'PUT' : 'POST', body: JSON.stringify(payload) });
       reset(); onSaved();
     } catch (err) { setMessage(err.message); }
@@ -164,6 +166,7 @@ function Composer({ onSaved, editing, onCancelEdit }) {
           <div className="flex gap-3"><select value={polished.category} onChange={(e) => setPolished({ ...polished, category: e.target.value })} className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none"><option>账号上下文</option><option>日常杂事</option></select></div>
           <div><label className="mb-1.5 block text-xs font-medium text-slate-500">提醒时间（Asia/Shanghai）</label><input type="datetime-local" value={polished.remind_at ? polished.remind_at.replace(' ', 'T') : ''} onChange={(e) => setPolished({ ...polished, remind_at: e.target.value ? e.target.value.replace('T', ' ') : null })} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400"/></div>
           <TagEditor tags={polished.tags || []} setTags={(tags) => setPolished({ ...polished, tags })}/>
+          <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={noAi} onChange={(e) => setNoAi(e.target.checked)} className="h-4 w-4 rounded border-slate-300"/>不参与 AI 搜索和后续 AI 问答</label>
         </div>
       </div>
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -181,7 +184,7 @@ function Highlight({ text, term }) {
   return String(text).split(new RegExp(`(${escaped})`, 'ig')).map((part, index) => part.toLowerCase() === term.toLowerCase() ? <mark key={index}>{part}</mark> : part);
 }
 
-function MemoCard({ memo, query, onEdit, onDelete, onTogglePin, onToggleArchive, onAddEntry, onDeleteEntry }) {
+function MemoCard({ memo, query, onEdit, onDelete, onTogglePin, onToggleArchive, onToggleNoAi, onAddEntry, onDeleteEntry }) {
   const [rawOpen, setRawOpen] = useState(false);
   const [entriesOpen, setEntriesOpen] = useState(false);
   const [entryInput, setEntryInput] = useState('');
@@ -199,6 +202,7 @@ function MemoCard({ memo, query, onEdit, onDelete, onTogglePin, onToggleArchive,
       <button onClick={() => setRawOpen(!rawOpen)} className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-slate-500 hover:bg-slate-50">{rawOpen ? <ChevronUp size={14}/> : <ChevronDown size={14}/>}查看原文</button>
       <button onClick={() => onTogglePin(memo)} className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-slate-500 hover:bg-slate-50">{memo.is_pinned ? <PinOff size={14}/> : <Pin size={14}/>} {memo.is_pinned ? '取消置顶' : '置顶'}</button>
       <button onClick={() => onToggleArchive(memo)} className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-slate-500 hover:bg-slate-50"><Archive size={14}/>{memo.is_archived ? '恢复' : '归档'}</button>
+      <button onClick={() => onToggleNoAi(memo)} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 ${memo.no_ai ? 'bg-indigo-50 font-medium text-indigo-700' : 'text-slate-500 hover:bg-slate-50'}`}><BrainCircuit size={14}/>{memo.no_ai ? '不参与 AI' : '允许 AI 使用'}</button>
       <button onClick={() => onEdit(memo)} className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-slate-500 hover:bg-slate-50"><Pencil size={14}/>编辑</button>
       <button onClick={() => onDelete(memo)} className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-rose-500 hover:bg-rose-50"><Trash2 size={14}/>删除</button>
     </div>
@@ -309,6 +313,7 @@ function Workspace({ onLogout }) {
   const [query, setQuery] = useState('');
   const [aiMode, setAiMode] = useState(false);
   const [aiIds, setAiIds] = useState(null);
+  const [aiResults, setAiResults] = useState([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -316,6 +321,7 @@ function Workspace({ onLogout }) {
   const searchRef = useRef(null);
   async function togglePin(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ is_pinned: !memo.is_pinned }) }); load(); }
   async function toggleArchive(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ is_archived: !memo.is_archived }) }); load(); }
+  async function toggleNoAi(memo) { await api(`/api/memos/${memo.id}`, { method: 'PUT', body: JSON.stringify({ no_ai: !memo.no_ai }) }); load(); }
   async function addEntry(memo, content) { await api(`/api/memos/${memo.id}/entries`, { method: 'POST', body: JSON.stringify({ content }) }); load(); }
   async function deleteEntry(memo, entry) { await api(`/api/memos/${memo.id}/entries/${entry.id}`, { method: 'DELETE' }); load(); }
 
@@ -334,11 +340,11 @@ function Workspace({ onLogout }) {
   useEffect(() => { const handler = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchRef.current?.focus(); } }; window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler); }, []);
 
   async function aiSearch() {
-    if (!query.trim()) { setAiIds(null); return; }
-    try { const result = await api('/api/ai/search', { method: 'POST', body: JSON.stringify({ query }) }); setAiIds(result.ids); } catch (err) { setError(err.message); }
+    if (!query.trim()) { setAiIds(null); setAiResults([]); return; }
+    try { const result = await api('/api/ai/search', { method: 'POST', body: JSON.stringify({ query }) }); setAiIds(result.ids); setAiResults(result.memos || []); setError(''); } catch (err) { setError(err.message); }
   }
 
-  const visibleMemos = useMemo(() => aiMode && aiIds ? aiIds.map((id) => memos.find((memo) => memo.id === id)).filter(Boolean) : memos, [memos, aiMode, aiIds]);
+  const visibleMemos = useMemo(() => aiMode && aiIds ? aiResults : memos, [memos, aiMode, aiIds, aiResults]);
   async function remove(memo) { if (!window.confirm(`确定删除“${memo.title}”吗？`)) return; await api(`/api/memos/${memo.id}`, { method: 'DELETE' }); load(); }
   async function logout() { await api('/api/auth/logout', { method: 'POST' }); onLogout(); }
 
@@ -348,7 +354,7 @@ function Workspace({ onLogout }) {
         <button className="rounded-xl p-2 hover:bg-slate-100 md:hidden" onClick={() => setMobileMenu(true)}><Menu size={21}/></button>
         <div className="hidden min-w-48 items-center gap-2 font-bold text-slate-900 md:flex"><div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white"><NotebookPen size={19}/></div>AI 备忘录</div>
         <div className="relative mx-auto flex w-full max-w-2xl items-center rounded-2xl border border-slate-200 bg-slate-50 p-1 focus-within:border-indigo-300 focus-within:bg-white focus-within:ring-4 focus-within:ring-indigo-50">
-          <Search className="ml-3 text-slate-400" size={18}/><input ref={searchRef} value={query} onChange={(e) => { setQuery(e.target.value); setAiIds(null); }} onKeyDown={(e) => e.key === 'Enter' && aiMode && aiSearch()} placeholder={aiMode ? '描述你想找的内容，按回车进行 AI 模糊搜' : '搜索标题、正文、标签和原始草稿…'} className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm outline-none"/><button onClick={() => { setAiMode(!aiMode); setAiIds(null); }} className={`shrink-0 rounded-xl px-3 py-2 text-xs font-medium transition ${aiMode ? 'bg-indigo-600 text-white' : 'bg-white text-slate-500 shadow-sm'}`}>{aiMode ? 'AI 模糊搜' : '关键词'}</button>
+          <Search className="ml-3 text-slate-400" size={18}/><input ref={searchRef} value={query} onChange={(e) => { setQuery(e.target.value); setAiIds(null); setAiResults([]); }} onKeyDown={(e) => e.key === 'Enter' && aiMode && aiSearch()} placeholder={aiMode ? '描述你想找的内容，按回车进行 AI 模糊搜' : '搜索标题、正文、标签和原始草稿…'} className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm outline-none"/><button onClick={() => { setAiMode(!aiMode); setAiIds(null); setAiResults([]); }} className={`shrink-0 rounded-xl px-3 py-2 text-xs font-medium transition ${aiMode ? 'bg-indigo-600 text-white' : 'bg-white text-slate-500 shadow-sm'}`}>{aiMode ? 'AI 模糊搜' : '关键词'}</button>
         </div>
         <button onClick={() => setSettingsOpen(true)} className="rounded-xl p-2.5 text-slate-500 hover:bg-slate-100"><Settings size={20}/></button><button onClick={logout} className="hidden rounded-xl p-2.5 text-slate-500 hover:bg-slate-100 sm:block" title="锁定"><Lock size={20}/></button>
       </div>
@@ -357,9 +363,9 @@ function Workspace({ onLogout }) {
       <aside className="sticky top-16 hidden h-[calc(100vh-4rem)] w-64 shrink-0 border-r border-slate-200/80 bg-white md:block"><Sidebar {...{ category, setCategory, tag, setTag, tags }} onSettings={() => setSettingsOpen(true)}/></aside>
       <main className="min-w-0 flex-1 px-4 py-5 sm:px-6 lg:px-10 lg:py-8">
         <div className="mx-auto max-w-5xl space-y-6"><Composer editing={editing} onCancelEdit={() => setEditing(null)} onSaved={load}/>
-          <div className="flex items-center justify-between"><div><h2 className="text-lg font-bold text-slate-900">{tag ? `# ${tag}` : category}</h2><p className="mt-1 text-xs text-slate-400">{visibleMemos.length} 条备忘</p></div>{aiMode && aiIds && <Button variant="secondary" onClick={() => setAiIds(null)}>清除 AI 结果</Button>}</div>
+          <div className="flex items-center justify-between"><div><h2 className="text-lg font-bold text-slate-900">{tag ? `# ${tag}` : category}</h2><p className="mt-1 text-xs text-slate-400">{visibleMemos.length} 条备忘</p></div>{aiMode && aiIds && <Button variant="secondary" onClick={() => { setAiIds(null); setAiResults([]); }}>清除 AI 结果</Button>}</div>
           {error && <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-600">{error}</p>}
-          <div className="space-y-4">{visibleMemos.length ? visibleMemos.map((memo) => <MemoCard key={memo.id} memo={memo} query={!aiMode ? query : ''} onEdit={setEditing} onDelete={remove} onTogglePin={togglePin} onToggleArchive={toggleArchive} onAddEntry={addEntry} onDeleteEntry={deleteEntry}/>) : <div className="soft-card py-20 text-center"><NotebookPen className="mx-auto text-slate-300" size={38}/><p className="mt-4 font-medium text-slate-500">这里还没有备忘</p><p className="mt-1 text-sm text-slate-400">从上面的随手记开始吧</p></div>}</div>
+          <div className="space-y-4">{visibleMemos.length ? visibleMemos.map((memo) => <MemoCard key={memo.id} memo={memo} query={!aiMode ? query : ''} onEdit={setEditing} onDelete={remove} onTogglePin={togglePin} onToggleArchive={toggleArchive} onToggleNoAi={toggleNoAi} onAddEntry={addEntry} onDeleteEntry={deleteEntry}/>) : <div className="soft-card py-20 text-center"><NotebookPen className="mx-auto text-slate-300" size={38}/><p className="mt-4 font-medium text-slate-500">{aiMode && aiIds ? '没有找到匹配的备忘' : '这里还没有备忘'}</p><p className="mt-1 text-sm text-slate-400">从上面的随手记开始吧</p></div>}</div>
         </div>
       </main>
     </div>
