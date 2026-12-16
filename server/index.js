@@ -20,8 +20,12 @@ if (!process.env.APP_PASSWORD || !process.env.SESSION_SECRET) throw new Error('A
 
 const app = express();
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-// B3：导入上限提高到 90MB，含图片的导出文件才能导回；Cloudflare 上传有更小的硬限制。
-const MAX_IMPORT_BYTES = 90 * 1024 * 1024;
+const DEFAULT_MAX_IMPORT_BYTES = 90 * 1024 * 1024;
+// B3：默认 90MB；仅允许通过环境变量下调，便于测试且不意外放宽生产上限。
+const configuredImportBytes = Number(process.env.IMPORT_MAX_BYTES);
+const MAX_IMPORT_BYTES = Number.isFinite(configuredImportBytes) && configuredImportBytes > 0
+  ? Math.min(configuredImportBytes, DEFAULT_MAX_IMPORT_BYTES)
+  : DEFAULT_MAX_IMPORT_BYTES;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_IMPORT_BYTES } });
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const jsonDefault = express.json({ limit: '100kb' });

@@ -9,6 +9,8 @@ process.env.NODE_ENV = 'test';
 process.env.APP_PASSWORD = 'TestPassword_2026!';
 process.env.SESSION_SECRET = 'test-session-secret-value-1234567890';
 process.env.DATABASE_PATH = path.join(tmpDir, 'test.sqlite');
+// 保持高于旧 10MB 限制，且用较小值验证 B3 的超限 413 分支；生产默认仍为 90MB。
+process.env.IMPORT_MAX_BYTES = String(13 * 1024 * 1024);
 
 const { default: app } = await import('../server/index.js');
 const { resetFailureCounters } = await import('../server/rate-limit.js');
@@ -261,6 +263,20 @@ test('B3 超过旧 10MB 限制的图片备份可以导入', async () => {
   assert.ok(restored.body.memos.every((memo) => memo.image_data === imageData));
   await agent.delete('/api/memos/b3-large-1');
   await agent.delete('/api/memos/b3-large-2');
+});
+
+test('B3 可配置导入上限超限时返回 413 且不写入数据', async () => {
+  const before = (await agent.get('/api/memos').query({ archived: 'all' })).body.memos.length;
+  const imageData = `data:image/png;base64,${'A'.repeat(14 * 1024 * 1024)}`;
+  const payload = { version: 2, memos: [{
+    id: 'b3-over-limit', title: '不应导入', content: 'x', image_data: imageData,
+    created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
+  }] };
+  const res = await agent.post('/api/backup/import').attach('file', Buffer.from(JSON.stringify(payload)), 'over-limit.json');
+  assert.equal(res.status, 413);
+  assert.match(res.body.error, /上限/);
+  const after = (await agent.get('/api/memos').query({ archived: 'all' })).body.memos.length;
+  assert.equal(after, before);
 });
 
 test('B3 导出后清空临时库再导入，可完整还原图片和追加记录', async () => {
