@@ -35,7 +35,6 @@
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^1.91.0",
     "multer": "^2.5.0",
-    "nodemailer": "^10.6.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
