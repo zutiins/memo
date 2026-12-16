@@ -129,12 +129,22 @@ test('导入 JSON 按 ID 去重合并', async () => {
   assert.equal(list.body.memos[0].title, '导入一（更新）');
 });
 
-test('修改密码后旧密码失效、新密码可用', async () => {
+test('修改密码后其他旧会话失效，当前会话和新密码可用', async () => {
+  const otherSession = request.agent(app);
+  const otherLogin = await otherSession.post('/api/auth/login').send({ password: process.env.APP_PASSWORD });
+  assert.equal(otherLogin.status, 200);
+
   const changed = await agent.put('/api/auth/password').send({
     currentPassword: process.env.APP_PASSWORD,
     newPassword: 'BrandNewPassword_2026!',
   });
   assert.equal(changed.status, 200);
+
+  const currentSession = await agent.get('/api/memos');
+  assert.equal(currentSession.status, 200);
+
+  const invalidatedSession = await otherSession.get('/api/memos');
+  assert.equal(invalidatedSession.status, 401);
 
   const oldLogin = await request(app).post('/api/auth/login').send({ password: process.env.APP_PASSWORD });
   assert.equal(oldLogin.status, 401);
