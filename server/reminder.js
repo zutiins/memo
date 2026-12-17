@@ -80,8 +80,18 @@ export async function sendReminder(title, content) {
   return { channel: 'webhook', messageId: '' };
 }
 
-/** 每分钟检查到期提醒，推送成功后标记 reminded_at 避免重复。 */
-export function startReminderLoop() {
+/** 检查到期提醒并推送；成功后标记 reminded_at 避免重复。
+ *
+ * B7：加运行中标记（inFlight）。定时器每 60s 触发一次，但推送可能很慢
+ * （Telegram/OpenClaw 最长 60s），若上一轮还没跑完，新一轮进来会重复发送。
+ * 现在一轮未完成时直接跳过本轮，保证一条到期提醒在推送成功前只发一次。
+ *
+ * 可注入 send/now/intervalMs 便于测试（慢推送只发一次）。
+ */
+export function startReminderLoop(options = {}) {
+  const send = options.send || sendReminder;
+  const now = options.now || shanghaiNow;
+  const intervalMs = options.intervalMs || 60_000;
   const stmtDue = db.prepare(`
     SELECT id, title, content FROM memos
     WHERE remind_at IS NOT NULL AND reminded_at IS NULL AND is_archived = 0
@@ -89,24 +99,30 @@ export function startReminderLoop() {
     ORDER BY remind_at ASC LIMIT 20
   `);
   const stmtMark = db.prepare('UPDATE memos SET reminded_at = ? WHERE id = ?');
+  let inFlight = false;
 
   async function tick() {
+    if (inFlight) return; // 上一轮慢推送尚未完成，跳过本轮避免重复发送
+    inFlight = true;
     try {
-      const due = stmtDue.all(shanghaiNow());
+      const due = stmtDue.all(now());
       for (const memo of due) {
         try {
-          await sendReminder(memo.title, memo.content);
-          stmtMark.run(shanghaiNow(), memo.id);
+          await send(memo.title, memo.content);
+          stmtMark.run(now(), memo.id);
         } catch (error) {
           console.error('[reminder] 推送失败，下个周期重试：', error.message);
         }
       }
     } catch (error) {
       console.error('[reminder] 检查失败：', error.message);
+    } finally {
+      inFlight = false;
     }
   }
 
-  const timer = setInterval(tick, 60_000);
+  const timer = setInterval(tick, intervalMs);
   timer.unref?.();
+  timer.tick = tick;
   return timer;
 }
