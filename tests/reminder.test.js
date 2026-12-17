@@ -49,4 +49,3 @@ test('B7 慢推送期间重复 tick 只发送一次', async () => {
   const row = db.prepare('SELECT reminded_at FROM memos WHERE id = ?').get('rem-1');
   assert.ok(row.reminded_at, '推送成功后应标记 reminded_at');
 });
-
