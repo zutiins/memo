@@ -125,10 +125,12 @@ function Composer({ onSaved, editing, onCancelEdit }) {
   }
 
   async function saveDirect() {
-    if (!draft.trim()) return;
+    if (!draft.trim() && !imageData) return;
+    const text = draft.trim();
+    const isImageOnly = !text && Boolean(imageData);
     setLoading(true);
     try {
-      await api('/api/memos', { method: 'POST', body: JSON.stringify({ title: (draft.trim().split('\n')[0] || '图片备忘').slice(0, 40), content: draft || '图片备忘', raw_draft: draft, category: '日常杂事', tags: [], no_ai: noAi, image_data: imageData || null }) });
+      await api('/api/memos', { method: 'POST', body: JSON.stringify({ title: isImageOnly ? '图片备忘' : (text.split('\n')[0] || '图片备忘').slice(0, 40), content: text || '图片备忘', raw_draft: draft, category: '日常杂事', tags: [], no_ai: noAi, image_data: imageData || null }) });
       reset(); onSaved();
     } catch (err) { setMessage(err.message); }
     finally { setLoading(false); }
