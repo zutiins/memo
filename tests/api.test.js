@@ -174,8 +174,10 @@ test('B5 现有版本导出的文件可以完整导回', async () => {
   assert.equal(restored.status, 200);
   const list = await agent.get('/api/memos').query({ q: '现有版本导出' });
   assert.equal(list.body.memos.length, 1);
-  assert.equal(list.body.memos[0].image_data, tinyPng);
+  assert.equal(list.body.memos[0].has_image, true);
   assert.equal(list.body.memos[0].remind_at, '2026-06-01 09:00');
+  const detail = await agent.get(`/api/memos/${created.body.memo.id}`);
+  assert.equal(detail.body.memo.image_data, tinyPng);
 });
 
 test('B5 旧版本导出和缺少可选字段的文件都能导入', async () => {
@@ -260,7 +262,8 @@ test('B3 超过旧 10MB 限制的图片备份可以导入', async () => {
   assert.equal(res.body.added, 2);
   const restored = await agent.get('/api/memos').query({ q: '大图' });
   assert.equal(restored.body.memos.length, 2);
-  assert.ok(restored.body.memos.every((memo) => memo.image_data === imageData));
+  assert.ok(restored.body.memos.every((memo) => memo.has_image === true));
+  assert.ok(restored.body.memos.every((memo) => !Object.hasOwn(memo, 'image_data')));
   await agent.delete('/api/memos/b3-large-1');
   await agent.delete('/api/memos/b3-large-2');
 });
@@ -305,9 +308,56 @@ test('B3 导出后清空临时库再导入，可完整还原图片和追加记�
   assert.equal(restored.body.added, 1);
   const result = await agent.get('/api/memos').query({ q: 'B3 空库还原' });
   assert.equal(result.body.memos.length, 1);
-  assert.equal(result.body.memos[0].image_data, expected.image_data);
+  assert.equal(result.body.memos[0].has_image, true);
+  const detail = await agent.get(`/api/memos/${memoId}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.memo.image_data, expected.image_data);
   assert.deepEqual(result.body.memos[0].entries.map((item) => item.content), expected.entries.map((item) => item.content));
   assert.equal(result.body.memos[0].raw_draft, '原始草稿');
+});
+
+test('B11 列表分页不返回图片 base64，图片接口提供二进制、ETag 和 no-cache', async () => {
+  const created = await agent.post('/api/memos').send({
+    title: 'B11 图片接口', content: '测试', image_data: tinyPng,
+  });
+  assert.equal(created.status, 201);
+  const id = created.body.memo.id;
+  const list = await agent.get('/api/memos').query({ q: 'B11 图片接口', limit: 1 });
+  assert.equal(list.status, 200);
+  assert.equal(list.body.memos[0].has_image, true);
+  assert.equal(Object.hasOwn(list.body.memos[0], 'image_data'), false);
+  assert.equal(typeof list.body.nextOffset, 'number');
+
+  const image = await agent.get(`/api/memos/${id}/image`).buffer(true);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers['content-type'], 'image/png');
+  assert.equal(image.headers['cache-control'], 'no-cache');
+  assert.ok(image.headers.etag);
+  assert.deepEqual(image.body, Buffer.from('iVBORw0KGgo=', 'base64'));
+  const cached = await agent.get(`/api/memos/${id}/image`).set('If-None-Match', image.headers.etag);
+  assert.equal(cached.status, 304);
+
+  const missing = await agent.get('/api/memos/no-such-memo/image');
+  assert.equal(missing.status, 404);
+  await agent.delete(`/api/memos/${id}`);
+});
+
+test('B11 列表支持稳定顺序、分页和筛选；单条详情不存在时为 404', async () => {
+  const ids = [];
+  for (const id of ['b11-page-a', 'b11-page-b', 'b11-page-c']) {
+    const response = await agent.post('/api/memos').send({ id, title: 'B11 分页项', content: '页', created_at: '2026-01-01T00:00:00.000Z' });
+    assert.equal(response.status, 201);
+    ids.push(id);
+  }
+  const first = await agent.get('/api/memos').query({ q: 'B11 分页项', limit: 2, offset: 0 });
+  assert.equal(first.body.memos.length, 2);
+  assert.equal(first.body.hasMore, true);
+  assert.deepEqual(first.body.memos.map((memo) => memo.id), ['b11-page-c', 'b11-page-b']);
+  const second = await agent.get('/api/memos').query({ q: 'B11 分页项', limit: 2, offset: first.body.nextOffset });
+  assert.deepEqual(second.body.memos.map((memo) => memo.id), ['b11-page-a']);
+  assert.equal(second.body.hasMore, false);
+  assert.equal((await agent.get('/api/memos/missing-b11')).status, 404);
+  for (const id of ids) await agent.delete(`/api/memos/${id}`);
 });
 
 test('修改密码后其他旧会话失效，当前会话和新密码可用', async () => {

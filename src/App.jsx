@@ -9,6 +9,7 @@ import {
 import { api, Button, TagEditor } from './ui.jsx';
 import EditDialog from './EditDialog.jsx';
 import { runMemoAction } from './memo-action.js';
+import { buildListParams, mergeMemos } from './memo-list.js';
 
 const categories = ['全部备忘', '账号上下文', '日常杂事', '已归档'];
 
@@ -143,6 +144,28 @@ function Highlight({ text, term }) {
   return String(text).split(new RegExp(`(${escaped})`, 'ig')).map((part, index) => part.toLowerCase() === term.toLowerCase() ? <mark key={index}>{part}</mark> : part);
 }
 
+// B11：图片通过独立接口按需加载，列表数据里不再携带 base64。
+function MemoImage({ memo }) {
+  const [source, setSource] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl = '';
+    setSource(''); setFailed(false);
+    api(`/api/memos/${encodeURIComponent(memo.id)}/image`, { responseType: 'blob' })
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSource(objectUrl);
+      })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [memo.id, memo.has_image]);
+  if (failed) return <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-700">图片加载失败，请刷新重试</p>;
+  if (!source) return <p className="mt-3 text-xs text-slate-400">图片加载中…</p>;
+  return <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={source} alt="备忘图片" className="max-h-72 w-full object-contain"/></div>;
+}
+
 function MemoCard({ memo, query, onEdit, onDelete, onTogglePin, onToggleArchive, onToggleNoAi, onAddEntry, onDeleteEntry }) {
   const [rawOpen, setRawOpen] = useState(false);
   const [entriesOpen, setEntriesOpen] = useState(false);
@@ -153,7 +176,7 @@ function MemoCard({ memo, query, onEdit, onDelete, onTogglePin, onToggleArchive,
   return <article className="soft-card animate-rise p-5 sm:p-6">
     <div className="flex items-start justify-between gap-4"><div><h3 className="text-lg font-bold text-slate-900"><Highlight text={memo.title} term={query}/></h3><div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-400"><span>{relative.format(days, 'day')}</span><span>·</span><span>{memo.category}</span>{memo.is_pinned ? <span className="inline-flex items-center gap-1 text-indigo-700"><Pin size={12}/>置顶</span> : null}{memo.remind_at && <span className="inline-flex items-center gap-1 text-indigo-700"><Bell size={12}/>{memo.reminded_at ? '已提醒' : `提醒 ${memo.remind_at}`}</span>}</div></div></div>
     <div className="memo-markdown mt-4 text-sm text-slate-650"><ReactMarkdown>{memo.content}</ReactMarkdown></div>
-    {memo.image_data && <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><img src={memo.image_data} alt="备忘图片" className="max-h-72 w-full object-contain"/></div>}
+    {memo.has_image && <MemoImage memo={memo}/>}
     <div className="mt-4 flex flex-wrap gap-2">{memo.tags.map((tag) => <span key={tag} className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700"># <Highlight text={tag} term={query}/></span>)}</div>
     <button onClick={() => setEntriesOpen(!entriesOpen)} className={`mt-3 inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs ${(memo.entries || []).length ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500 hover:bg-slate-50'}`}><Clock size={13}/>追加记录{(memo.entries || []).length ? ` ${memo.entries.length} 条` : ''}{entriesOpen ? <ChevronUp size={12}/> : <ChevronDown size={12}/>}</button>
     {entriesOpen && <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">{(memo.entries || []).map((entry) => <div key={entry.id} className="flex items-start gap-2 rounded-lg bg-white p-3 text-sm"><div className="min-w-0 flex-1"><div className="mb-1 text-[11px] text-slate-400">{entry.created_at}</div><p className="whitespace-pre-wrap leading-6 text-slate-700">{entry.content}</p></div><button onClick={() => onDeleteEntry(memo, entry)} title="删除记录" className="rounded p-1 text-slate-300 hover:text-rose-500"><Trash2 size={13}/></button></div>)}<form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); const content = entryInput.trim(); if (!content || entryBusy) return; setEntryBusy(true); try { const succeeded = await onAddEntry(memo, content); if (succeeded) setEntryInput(''); } finally { setEntryBusy(false); } }}><input value={entryInput} onChange={(e) => setEntryInput(e.target.value)} disabled={entryBusy} placeholder="追加一条记录…" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none disabled:bg-slate-100 focus:border-indigo-400"/><button disabled={entryBusy} className="rounded-lg bg-slate-900 px-3 text-xs text-white disabled:opacity-60">{entryBusy ? '添加中…' : '添加'}</button></form></div>}
@@ -267,6 +290,7 @@ function Sidebar({ category, setCategory, tag, setTag, tags, onSettings, mobile 
 
 function Workspace({ onLogout }) {
   const [memos, setMemos] = useState([]);
+  const [listMeta, setListMeta] = useState({ hasMore: false, nextOffset: 0 });
   const [tags, setTags] = useState([]);
   const [category, setCategory] = useState('全部备忘');
   const [tag, setTag] = useState('');
@@ -280,16 +304,35 @@ function Workspace({ onLogout }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const searchRef = useRef(null);
+  // B11：序号用于丢弃过期响应；切换分类或搜索词后，旧请求的结果不再写入状态。
+  const requestSeq = useRef(0);
+  const loadingMore = useRef(false);
   const load = useCallback(async () => {
+    const seq = ++requestSeq.current;
     try {
-      const params = new URLSearchParams();
-      if (category !== '全部备忘') params.set('category', category);
-      if (tag) params.set('tag', tag);
-      if (query && !aiMode) params.set('q', query);
+      const params = buildListParams({ category, tag, query, aiMode });
       const [memoData, tagData] = await Promise.all([api(`/api/memos?${params}`), api('/api/tags')]);
-      setMemos(memoData.memos); setTags(tagData.tags); setError('');
-    } catch (err) { setError(err.message); }
+      if (seq !== requestSeq.current) return;
+      setMemos(memoData.memos);
+      setListMeta({ hasMore: Boolean(memoData.hasMore), nextOffset: memoData.nextOffset ?? memoData.memos.length });
+      setTags(tagData.tags); setError('');
+    } catch (err) { if (seq === requestSeq.current) setError(err.message); }
   }, [category, tag, query, aiMode]);
+
+  async function loadMore() {
+    if ((aiMode && aiIds) || loadingMore.current || !listMeta.hasMore) return;
+    loadingMore.current = true;
+    const seq = requestSeq.current;
+    try {
+      const params = buildListParams({ category, tag, query, aiMode, offset: listMeta.nextOffset });
+      const data = await api(`/api/memos?${params}`);
+      if (seq !== requestSeq.current) return;
+      setMemos((prev) => mergeMemos(prev, data.memos));
+      setListMeta({ hasMore: Boolean(data.hasMore), nextOffset: data.nextOffset ?? listMeta.nextOffset + (data.memos || []).length });
+      setError('');
+    } catch (err) { if (seq === requestSeq.current) setError(err.message); }
+    finally { loadingMore.current = false; }
+  }
 
   // Keep both normal-list and AI-search results in sync when timeline entries change.
   function patchMemoEntries(memoId, updater) {
@@ -368,6 +411,7 @@ function Workspace({ onLogout }) {
           {error && <p role="alert" className="rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-600">{error}</p>}
           {notice && <p role="status" className="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</p>}
           <div className="space-y-4">{visibleMemos.length ? visibleMemos.map((memo) => <MemoCard key={memo.id} memo={memo} query={!aiMode ? query : ''} onEdit={setEditing} onDelete={remove} onTogglePin={togglePin} onToggleArchive={toggleArchive} onToggleNoAi={toggleNoAi} onAddEntry={addEntry} onDeleteEntry={deleteEntry}/>) : <div className="soft-card py-20 text-center"><NotebookPen className="mx-auto text-slate-300" size={38}/><p className="mt-4 font-medium text-slate-500">{aiMode && aiIds ? '没有找到匹配的备忘' : '这里还没有备忘'}</p><p className="mt-1 text-sm text-slate-400">从上面的随手记开始吧</p></div>}</div>
+          {!(aiMode && aiIds) && listMeta.hasMore && <div className="flex justify-center"><Button variant="secondary" onClick={loadMore}>加载更多</Button></div>}
         </div>
       </main>
     </div>

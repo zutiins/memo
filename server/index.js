@@ -49,6 +49,12 @@ function attachEntries(memos) {
   return memos.map((memo) => ({ ...memo, entries: entries.get(memo.id) || [] }));
 }
 
+/** List responses must not carry potentially multi-megabyte image base64 data. */
+function toMemoListItem(memo) {
+  const { image_data, ...rest } = memo;
+  return { ...rest, has_image: Boolean(image_data) };
+}
+
 function normalizeReminder(value) {
   if (value === null || value === undefined || value === '') return null;
   const text = String(value).trim();
@@ -219,6 +225,10 @@ app.put('/api/auth/password', (req, res) => {
 
 app.get('/api/memos', (req, res) => {
   const { category = '', tag = '', q = '', archived = '' } = req.query;
+  const requestedLimit = Number(req.query.limit);
+  const requestedOffset = Number(req.query.offset);
+  const limit = Number.isInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 30;
+  const offset = Number.isInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
   let sql = 'SELECT * FROM memos WHERE 1=1'; const params = [];
   if (category && category !== '全部备忘' && category !== '已归档') { sql += ' AND category = ?'; params.push(category); }
   if (tag) { sql += ' AND tags LIKE ?'; params.push(`%"${String(tag).replaceAll('"', '')}"%`); }
@@ -230,9 +240,29 @@ app.get('/api/memos', (req, res) => {
     ))`;
     const term = `%${q}%`; params.push(term, term, term, term, term);
   }
-  sql += ' ORDER BY is_pinned DESC, updated_at DESC';
-  const memos = db.prepare(sql).all(...params).map(parseMemo);
-  res.json({ memos: attachEntries(memos) });
+  sql += ' ORDER BY is_pinned DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?';
+  const rows = db.prepare(sql).all(...params, limit + 1, offset).map(parseMemo);
+  const hasMore = rows.length > limit;
+  const memos = attachEntries(rows.slice(0, limit)).map(toMemoListItem);
+  res.json({ memos, hasMore, nextOffset: offset + memos.length });
+});
+
+app.get('/api/memos/:id/image', (req, res) => {
+  const row = db.prepare('SELECT image_data FROM memos WHERE id = ?').get(req.params.id);
+  if (!row?.image_data) return res.status(404).json({ error: '备忘图片不存在' });
+  const match = /^data:(image\/(?:png|jpe?g|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(row.image_data);
+  if (!match) return res.status(404).json({ error: '备忘图片无效' });
+  const body = Buffer.from(match[2], 'base64');
+  const etag = `"${crypto.createHash('sha256').update(body).digest('hex')}"`;
+  res.set({ ETag: etag, 'Cache-Control': 'no-cache', 'Content-Type': match[1] });
+  if (req.headers['if-none-match'] === etag) return res.status(304).end();
+  res.send(body);
+});
+
+app.get('/api/memos/:id', (req, res) => {
+  const memo = getMemo(req.params.id);
+  if (!memo) return res.status(404).json({ error: '备忘不存在' });
+  res.json({ memo });
 });
 
 app.post('/api/settings/backup-test', async (_req, res, next) => {
@@ -353,7 +383,7 @@ app.post('/api/ai/search', async (req, res, next) => {
     ], { json: true });
     const parsed = JSON.parse(String(result).replace(/^```json\s*/i, '').replace(/```$/i, '').trim());
     const hits = pickAiSearchResults(memos, parsed.ids);
-    res.json({ ids: hits.map((memo) => memo.id), memos: hits });
+    res.json({ ids: hits.map((memo) => memo.id), memos: hits.map(toMemoListItem) });
   } catch (error) { next(error); }
 });
 

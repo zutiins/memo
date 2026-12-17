@@ -2,14 +2,25 @@ import { useState } from 'react';
 import { X } from 'lucide-react';
 
 export async function api(url, options = {}) {
+  const { responseType, ...init } = options;
   const response = await fetch(url, {
     credentials: 'same-origin',
-    ...options,
-    headers: options.body instanceof FormData ? options.headers : {
+    ...init,
+    headers: init.body instanceof FormData ? init.headers : {
       'Content-Type': 'application/json',
-      ...options.headers,
+      ...init.headers,
     },
   });
+  // B11：图片等二进制响应直接以 Blob 返回，不再按 JSON/文本解析。
+  if (responseType === 'blob') {
+    if (!response.ok) {
+      const text = await response.text();
+      let message = `请求失败：${response.status}`;
+      try { message = JSON.parse(text)?.error || message; } catch { /* keep default */ }
+      throw new Error(message);
+    }
+    return response.blob();
+  }
   const contentType = response.headers.get('content-type') || '';
   const body = contentType.includes('application/json') ? await response.json() : await response.text();
   if (!response.ok) throw new Error(body?.error || body || `请求失败：${response.status}`);
