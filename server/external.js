@@ -1,15 +1,36 @@
 /** 外部快捷录入：Bearer Token 鉴权，可选 AI 自动润色。 */
 import crypto from 'node:crypto';
-import { getSetting, setSetting } from './db.js';
+import { db, getSetting, setSetting } from './db.js';
 import { polishDraft } from './ai.js';
 
+function tokenHash(token) {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+// 兼容旧版明文 Token：首次访问时原子迁移，原 Token 不变且继续有效。
+// 不重建数据库，也不把明文 Token 返回给设置接口。
 export function getExternalToken() {
-  return getSetting('external_api_token', '');
+  const legacy = getSetting('external_api_token', '');
+  if (legacy) {
+    db.transaction(() => {
+      setSetting('external_api_token_hash', tokenHash(legacy));
+      setSetting('external_api_token_prefix', legacy.slice(0, 8));
+      db.prepare('DELETE FROM settings WHERE key = ?').run('external_api_token');
+    })();
+  }
+  return {
+    hash: getSetting('external_api_token_hash', ''),
+    prefix: getSetting('external_api_token_prefix', ''),
+  };
 }
 
 export function rotateExternalToken() {
   const token = `amk_${crypto.randomBytes(24).toString('hex')}`;
-  setSetting('external_api_token', token);
+  db.transaction(() => {
+    setSetting('external_api_token_hash', tokenHash(token));
+    setSetting('external_api_token_prefix', token.slice(0, 8));
+    db.prepare('DELETE FROM settings WHERE key = ?').run('external_api_token');
+  })();
   return token;
 }
 
@@ -20,11 +41,11 @@ function safeEqual(left, right) {
 }
 
 export function requireExternalToken(req, res, next) {
-  const expected = getExternalToken();
+  const expected = getExternalToken().hash;
   if (!expected) return res.status(403).json({ error: '外部 API 尚未启用，请先在设置中生成 Token' });
   const header = String(req.headers.authorization || '');
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token || !safeEqual(token, expected)) return res.status(401).json({ error: 'Token 无效' });
+  if (!token || !safeEqual(tokenHash(token), expected)) return res.status(401).json({ error: 'Token 无效' });
   next();
 }
 

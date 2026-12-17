@@ -422,8 +422,8 @@ app.get('/api/settings', (_req, res) => {
     reminderWebhookUrl: reminder.webhookUrl,
     reminderTelegramEnabled: reminder.telegramEnabled,
     reminderTelegramChatId: reminder.telegramChatId,
-    externalApiEnabled: Boolean(token),
-    externalApiTokenMasked: token ? `${token.slice(0, 8)}••••${token.slice(-4)}` : '',
+    externalApiEnabled: Boolean(token.hash),
+    externalApiTokenMasked: token.hash ? `${token.prefix}••••` : '',
     backup: { enabled: getBackupConfig().enabled, webdavConfigured: Boolean(getBackupConfig().webdavUrl), keep: getBackupConfig().keep, intervalHours: getBackupConfig().intervalHours },
   });
 });

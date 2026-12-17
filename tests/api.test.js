@@ -55,6 +55,51 @@ test('正确密码可以登录并保持会话', async () => {
   assert.equal(session.status, 200);
 });
 
+test('S2 旧 Token 自动迁移为哈希且保持外部录入可用', async () => {
+  const { getSetting, setSetting } = await import('../server/db.js');
+  const legacyToken = 'amk_legacy_token_for_migration_test_1234567890';
+  setSetting('external_api_token', legacyToken);
+  const settings = await agent.get('/api/settings');
+  assert.equal(settings.status, 200);
+  assert.equal(settings.body.externalApiEnabled, true);
+  assert.equal(settings.body.externalApiTokenMasked, `${legacyToken.slice(0, 8)}••••`);
+  assert.equal(JSON.stringify(settings.body).includes(legacyToken), false);
+  assert.equal(getSetting('external_api_token', ''), '');
+  assert.match(getSetting('external_api_token_hash', ''), /^[a-f0-9]{64}$/);
+  const created = await request(app).post('/api/external/memos')
+    .set('Authorization', `Bearer ${legacyToken}`)
+    .send({ text: 'S2 迁移兼容性测试' });
+  assert.equal(created.status, 201);
+  await agent.delete(`/api/memos/${created.body.memo.id}`);
+  assert.equal((await request(app).post('/api/external/memos')
+    .set('Authorization', 'Bearer invalid-token').send({ text: '不得创建' })).status, 401);
+});
+
+test('S2 新 Token 只在生成时显示一次，轮换后旧 Token 失效', async () => {
+  const { getSetting } = await import('../server/db.js');
+  const first = await agent.post('/api/settings/external-token');
+  assert.equal(first.status, 200);
+  assert.match(first.body.token, /^amk_[a-f0-9]{48}$/);
+  assert.equal(getSetting('external_api_token', ''), '');
+  assert.equal(getSetting('external_api_token_hash', '').length, 64);
+  const settings = await agent.get('/api/settings');
+  assert.equal(settings.status, 200);
+  assert.equal(JSON.stringify(settings.body).includes(first.body.token), false);
+  assert.equal(settings.body.externalApiTokenMasked, `${first.body.token.slice(0, 8)}••••`);
+  const second = await agent.post('/api/settings/external-token');
+  assert.equal(second.status, 200);
+  assert.notEqual(second.body.token, first.body.token);
+  const rejected = await request(app).post('/api/external/memos')
+    .set('Authorization', `Bearer ${first.body.token}`)
+    .send({ text: '旧 Token 不得写入' });
+  assert.equal(rejected.status, 401);
+  const accepted = await request(app).post('/api/external/memos')
+    .set('Authorization', `Bearer ${second.body.token}`)
+    .send({ text: 'S2 新 Token 录入测试' });
+  assert.equal(accepted.status, 201);
+  await agent.delete(`/api/memos/${accepted.body.memo.id}`);
+});
+
 test('创建、检索、更新与删除备忘', async () => {
   const created = await agent.post('/api/memos').send({
     title: '设计插件试用',

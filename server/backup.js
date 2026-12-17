@@ -7,7 +7,7 @@ import Database from 'better-sqlite3';
 import { db, getSetting } from './db.js';
 
 const SENSITIVE_SETTINGS = [
-  'ai_api_key', 'external_api_token', 'app_password_hash', 'backup_webdav_password', 'reminder_webhook_url',
+  'ai_api_key', 'external_api_token', 'external_api_token_hash', 'external_api_token_prefix', 'app_password_hash', 'backup_webdav_password', 'reminder_webhook_url',
 ];
 const ENCRYPTED_EXTENSION = '.sqlite.enc';
 const ENCRYPTION_HEADER = Buffer.from('AIMB1');
