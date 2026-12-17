@@ -16,8 +16,9 @@ import { buildExternalMemo, getExternalToken, requireExternalToken, rotateExtern
 import { createFailureLimiter } from './rate-limit.js';
 import { buildAiSearchContext, pickAiSearchResults } from './ai-search.js';
 import { isValidIsoDateTime, normalizeShanghaiMinute } from './datetime.js';
+import { validateStartupConfig } from './startup-config.js';
 
-if (!process.env.APP_PASSWORD || !process.env.SESSION_SECRET) throw new Error('APP_PASSWORD 和 SESSION_SECRET 必须在 .env 中配置');
+validateStartupConfig();
 
 const app = express();
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
