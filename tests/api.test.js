@@ -100,6 +100,32 @@ test('S2 新 Token 只在生成时显示一次，轮换后旧 Token 失效', asy
   await agent.delete(`/api/memos/${accepted.body.memo.id}`);
 });
 
+test('S3 修改 AI Base URL 必须同时提供新 API Key，拒绝时配置保持不变', async () => {
+  const { getSetting } = await import('../server/db.js');
+  const originalUrl = 'http://ai-original.invalid/v1';
+  const replacementUrl = 'http://ai-replacement.invalid/v1';
+  const initial = await agent.put('/api/settings').send({ baseUrl: originalUrl, apiKey: 'original-test-key', model: 'original-model' });
+  assert.equal(initial.status, 200);
+  const rejected = await agent.put('/api/settings').send({ baseUrl: replacementUrl, model: 'should-not-save' });
+  assert.equal(rejected.status, 400);
+  assert.equal(getSetting('ai_base_url'), originalUrl);
+  assert.equal(getSetting('ai_api_key'), 'original-test-key');
+  assert.equal(getSetting('ai_model'), 'original-model');
+  const unchanged = await agent.put('/api/settings').send({ baseUrl: originalUrl, model: 'updated-model' });
+  assert.equal(unchanged.status, 200);
+  assert.equal(getSetting('ai_api_key'), 'original-test-key');
+  const changed = await agent.put('/api/settings').send({ baseUrl: replacementUrl, apiKey: 'replacement-test-key' });
+  assert.equal(changed.status, 200);
+  assert.equal(getSetting('ai_base_url'), replacementUrl);
+  assert.equal(getSetting('ai_api_key'), 'replacement-test-key');
+  const rejectedClear = await agent.put('/api/settings').send({ baseUrl: originalUrl, apiKey: 'another-test-key', clearApiKey: true });
+  assert.equal(rejectedClear.status, 400);
+  assert.equal(getSetting('ai_base_url'), replacementUrl);
+  assert.equal(getSetting('ai_api_key'), 'replacement-test-key');
+  const reset = await agent.put('/api/settings').send({ baseUrl: '', clearApiKey: true, model: '' });
+  assert.equal(reset.status, 200);
+});
+
 test('创建、检索、更新与删除备忘', async () => {
   const created = await agent.post('/api/memos').send({
     title: '设计插件试用',

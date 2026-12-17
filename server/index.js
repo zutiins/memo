@@ -429,9 +429,18 @@ app.get('/api/settings', (_req, res) => {
 });
 
 app.put('/api/settings', (req, res) => {
-  if ('baseUrl' in req.body) setSetting('ai_base_url', req.body.baseUrl);
+  // S3：更换 AI 服务地址时，必须同时提供新 API Key，防止旧密钥发送给新服务。
+  // 先验证再写入，确保拒绝请求时不会部分更新配置。
+  const currentBaseUrl = String(getAiConfig().baseUrl || '').trim();
+  const nextBaseUrl = 'baseUrl' in req.body ? String(req.body.baseUrl ?? '').trim() : currentBaseUrl;
+  const baseUrlChanged = nextBaseUrl !== currentBaseUrl;
+  const newApiKey = typeof req.body.apiKey === 'string' ? req.body.apiKey.trim() : '';
+  if (baseUrlChanged && nextBaseUrl && (!newApiKey || req.body.clearApiKey)) {
+    return res.status(400).json({ error: '修改 AI Base URL 时必须同时填写新的 API Key' });
+  }
+  if ('baseUrl' in req.body) setSetting('ai_base_url', nextBaseUrl);
   if ('model' in req.body) setSetting('ai_model', req.body.model);
-  if (req.body.apiKey) setSetting('ai_api_key', req.body.apiKey);
+  if (newApiKey) setSetting('ai_api_key', newApiKey);
   if (req.body.clearApiKey) setSetting('ai_api_key', '');
   if ('systemPrompt' in req.body) setSetting('ai_system_prompt', req.body.systemPrompt || DEFAULT_SYSTEM_PROMPT);
   if ('reminderWebhookUrl' in req.body) setSetting('reminder_webhook_url', String(req.body.reminderWebhookUrl || '').trim());
