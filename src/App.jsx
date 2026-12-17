@@ -6,32 +6,10 @@ import {
   PinOff, Plus, RefreshCw, Search, Settings, Sparkles, Tag, Trash2, Upload,
   UserRound, X, Pencil, Save,
 } from 'lucide-react';
+import { api, Button, TagEditor } from './ui.jsx';
+import EditDialog from './EditDialog.jsx';
 
 const categories = ['全部备忘', '账号上下文', '日常杂事', '已归档'];
-
-async function api(url, options = {}) {
-  const response = await fetch(url, {
-    credentials: 'same-origin',
-    ...options,
-    headers: options.body instanceof FormData ? options.headers : {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
-  });
-  const contentType = response.headers.get('content-type') || '';
-  const body = contentType.includes('application/json') ? await response.json() : await response.text();
-  if (!response.ok) throw new Error(body?.error || body || `请求失败：${response.status}`);
-  return body;
-}
-
-function Button({ children, className = '', variant = 'primary', ...props }) {
-  const styles = variant === 'primary'
-    ? 'bg-indigo-600 text-white hover:bg-indigo-700 disabled:bg-indigo-300'
-    : variant === 'danger'
-      ? 'text-rose-600 hover:bg-rose-50'
-      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
-  return <button className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition ${styles} ${className}`} {...props}>{children}</button>;
-}
 
 function Login({ onLogin }) {
   const [password, setPassword] = useState('');
@@ -65,20 +43,7 @@ function Login({ onLogin }) {
   </main>;
 }
 
-function TagEditor({ tags, setTags }) {
-  const [value, setValue] = useState('');
-  function add() {
-    const tag = value.trim();
-    if (tag && !tags.includes(tag)) setTags([...tags, tag]);
-    setValue('');
-  }
-  return <div className="flex flex-wrap items-center gap-2">
-    {tags.map((tag) => <span key={tag} className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700">{tag}<button onClick={() => setTags(tags.filter((item) => item !== tag))}><X size={12}/></button></span>)}
-    <input value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} placeholder="新增标签后回车" className="min-w-32 flex-1 border-0 bg-transparent px-2 py-1 text-sm outline-none"/>
-  </div>;
-}
-
-function Composer({ onSaved, editing, onCancelEdit }) {
+function Composer({ onSaved }) {
   const [draft, setDraft] = useState('');
   const [polished, setPolished] = useState(null);
   const [imageData, setImageData] = useState('');
@@ -88,16 +53,7 @@ function Composer({ onSaved, editing, onCancelEdit }) {
   const [noAi, setNoAi] = useState(false);
   const inputRef = useRef(null);
 
-  useEffect(() => {
-    if (!editing) return;
-    setDraft(editing.raw_draft || '');
-    setImageData(editing.image_data || '');
-    setPolished({ title: editing.title, content: editing.content, category: editing.category, tags: editing.tags || [], remind_at: editing.remind_at || null });
-    setNoAi(Boolean(editing.no_ai));
-    inputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [editing]);
-
-  function reset() { setDraft(''); setPolished(null); setImageData(''); setInstruction(''); setNoAi(false); setMessage(''); onCancelEdit?.(); }
+  function reset() { setDraft(''); setPolished(null); setImageData(''); setInstruction(''); setNoAi(false); setMessage(''); }
 
   function loadImage(file) {
     if (!file) return;
@@ -141,7 +97,7 @@ function Composer({ onSaved, editing, onCancelEdit }) {
     setLoading(true);
     try {
       const payload = { ...polished, raw_draft: draft, no_ai: noAi, image_data: imageData || null };
-      await api(editing ? `/api/memos/${editing.id}` : '/api/memos', { method: editing ? 'PUT' : 'POST', body: JSON.stringify(payload) });
+      await api('/api/memos', { method: 'POST', body: JSON.stringify(payload) });
       reset(); onSaved();
     } catch (err) { setMessage(err.message); }
     finally { setLoading(false); }
@@ -149,12 +105,12 @@ function Composer({ onSaved, editing, onCancelEdit }) {
 
   return <section ref={inputRef} className="soft-card overflow-hidden">
     <div className="p-5 sm:p-6">
-      <div className="mb-3 flex items-center justify-between"><div><h2 className="font-semibold text-slate-900">{editing ? '编辑备忘' : '随手记'}</h2><p className="mt-1 text-xs text-slate-400">先记下来，结构可以交给 AI</p></div>{editing && <Button variant="secondary" onClick={reset}><X size={15}/>取消</Button>}</div>
+      <div className="mb-3 flex items-center justify-between"><div><h2 className="font-semibold text-slate-900">随手记</h2><p className="mt-1 text-xs text-slate-400">先记下来，结构可以交给 AI</p></div></div>
       <textarea value={draft} onPaste={handlePaste} onChange={(e) => setDraft(e.target.value)} rows={5} placeholder="输入文字，或直接粘贴截图让 AI 识别……" className="w-full resize-none rounded-2xl border border-slate-200 bg-slate-50 p-4 leading-7 outline-none transition focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-50"/>
       {imageData && <div className="relative mt-3 inline-block"><img src={imageData} alt="待识别图片" className="max-h-56 rounded-xl border border-slate-200 object-contain"/><button type="button" onClick={() => setImageData('')} className="absolute -right-2 -top-2 rounded-full bg-slate-900 p-1 text-white"><X size={14}/></button></div>}
       <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-slate-50"><Image size={16}/>选择图片<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(e) => loadImage(e.target.files?.[0])}/></label>
       <div className="mt-4 flex flex-wrap justify-end gap-2">
-        {!editing && <Button variant="secondary" disabled={(!draft.trim() && !imageData) || loading} onClick={saveDirect}><Save size={16}/>直接保存</Button>}
+        <Button variant="secondary" disabled={(!draft.trim() && !imageData) || loading} onClick={saveDirect}><Save size={16}/>直接保存</Button>
         <Button disabled={(!draft.trim() && !imageData) || loading} onClick={polish}>{loading ? <RefreshCw className="animate-spin" size={16}/> : <Sparkles size={16}/>}AI 润色整理</Button>
       </div>
       {message && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-700">{message}</p>}
@@ -174,7 +130,7 @@ function Composer({ onSaved, editing, onCancelEdit }) {
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="flex-1"><label className="mb-1.5 block text-xs text-slate-500">微调要求（可选）</label><input value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：标题再短一点，突出续费时间" className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-400"/></div>
         <Button variant="secondary" onClick={polish} disabled={loading}><RefreshCw size={15}/>重新润色</Button>
-        <Button onClick={accept} disabled={loading}><Check size={16}/>{editing ? '保存修改' : '采纳并保存'}</Button>
+        <Button onClick={accept} disabled={loading}><Check size={16}/>采纳并保存</Button>
       </div>
     </div>}
   </section>;
@@ -380,7 +336,7 @@ function Workspace({ onLogout }) {
     <div className="mx-auto flex max-w-[1600px]">
       <aside className="sticky top-16 hidden h-[calc(100vh-4rem)] w-64 shrink-0 border-r border-slate-200/80 bg-white md:block"><Sidebar {...{ category, setCategory, tag, setTag, tags }} onSettings={() => setSettingsOpen(true)}/></aside>
       <main className="min-w-0 flex-1 px-4 py-5 sm:px-6 lg:px-10 lg:py-8">
-        <div className="mx-auto max-w-5xl space-y-6"><Composer editing={editing} onCancelEdit={() => setEditing(null)} onSaved={load}/>
+        <div className="mx-auto max-w-5xl space-y-6"><Composer onSaved={load}/>
           <div className="flex items-center justify-between"><div><h2 className="text-lg font-bold text-slate-900">{tag ? `# ${tag}` : category}</h2><p className="mt-1 text-xs text-slate-400">{visibleMemos.length} 条备忘</p></div>{aiMode && aiIds && <Button variant="secondary" onClick={() => { setAiIds(null); setAiResults([]); }}>清除 AI 结果</Button>}</div>
           {error && <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-600">{error}</p>}
           <div className="space-y-4">{visibleMemos.length ? visibleMemos.map((memo) => <MemoCard key={memo.id} memo={memo} query={!aiMode ? query : ''} onEdit={setEditing} onDelete={remove} onTogglePin={togglePin} onToggleArchive={toggleArchive} onToggleNoAi={toggleNoAi} onAddEntry={addEntry} onDeleteEntry={deleteEntry}/>) : <div className="soft-card py-20 text-center"><NotebookPen className="mx-auto text-slate-300" size={38}/><p className="mt-4 font-medium text-slate-500">{aiMode && aiIds ? '没有找到匹配的备忘' : '这里还没有备忘'}</p><p className="mt-1 text-sm text-slate-400">从上面的随手记开始吧</p></div>}</div>
@@ -390,6 +346,7 @@ function Workspace({ onLogout }) {
     {mobileMenu && <><button className="fixed inset-0 z-40 bg-slate-900/20" onClick={() => setMobileMenu(false)}/><aside className="fixed inset-y-0 left-0 z-50 w-72 bg-white shadow-2xl"><Sidebar {...{ category, setCategory, tag, setTag, tags }} mobile onClose={() => setMobileMenu(false)} onSettings={() => { setMobileMenu(false); setSettingsOpen(true); }}/></aside></>}
     <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white/95 px-2 py-2 backdrop-blur md:hidden"><button className="flex flex-col items-center gap-1 text-[10px] text-indigo-600"><NotebookPen size={19}/>备忘</button><button onClick={() => setMobileMenu(true)} className="flex flex-col items-center gap-1 text-[10px] text-slate-500"><Archive size={19}/>分类</button><button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} className="mx-auto -mt-7 flex h-13 w-13 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg shadow-indigo-200"><Plus size={25}/></button><button onClick={() => setMobileMenu(true)} className="flex flex-col items-center gap-1 text-[10px] text-slate-500"><Tag size={19}/>标签</button><button onClick={() => setSettingsOpen(true)} className="flex flex-col items-center gap-1 text-[10px] text-slate-500"><UserRound size={19}/>我的</button></nav>
     <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} onImported={load}/>
+    {editing && <EditDialog key={editing.id} memo={editing} onSaved={load} onClose={() => setEditing(null)}/>}
   </div>;
 }
 
