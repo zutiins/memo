@@ -223,6 +223,11 @@ app.put('/api/auth/password', (req, res) => {
   changePassword(newPassword); issueSession(res, Boolean(req.body?.remember)); res.json({ ok: true });
 });
 
+/** LIKE 模式里把通配符当字面量：\ % _，中文和英文原样保留。 */
+function escapeLike(value) {
+  return String(value).replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
 app.get('/api/memos', (req, res) => {
   const { category = '', tag = '', q = '', archived = '' } = req.query;
   const requestedLimit = Number(req.query.limit);
@@ -231,14 +236,14 @@ app.get('/api/memos', (req, res) => {
   const offset = Number.isInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
   let sql = 'SELECT * FROM memos WHERE 1=1'; const params = [];
   if (category && category !== '全部备忘' && category !== '已归档') { sql += ' AND category = ?'; params.push(category); }
-  if (tag) { sql += ' AND tags LIKE ?'; params.push(`%"${String(tag).replaceAll('"', '')}"%`); }
+  if (tag) { sql += " AND tags LIKE ? ESCAPE '\\'"; params.push(`%${escapeLike(JSON.stringify(String(tag)))}%`); }
   if (category === '已归档' || archived === 'only') sql += ' AND is_archived = 1';
   else if (!q && archived !== 'all') sql += ' AND is_archived = 0';
   if (q) {
-    sql += ` AND (title LIKE ? OR content LIKE ? OR raw_draft LIKE ? OR tags LIKE ? OR EXISTS (
-      SELECT 1 FROM memo_entries e WHERE e.memo_id=memos.id AND e.content LIKE ?
+    sql += ` AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR raw_draft LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR EXISTS (
+      SELECT 1 FROM memo_entries e WHERE e.memo_id=memos.id AND e.content LIKE ? ESCAPE '\\'
     ))`;
-    const term = `%${q}%`; params.push(term, term, term, term, term);
+    const term = `%${escapeLike(q)}%`; params.push(term, term, term, term, term);
   }
   sql += ' ORDER BY is_pinned DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?';
   const rows = db.prepare(sql).all(...params, limit + 1, offset).map(parseMemo);
@@ -279,7 +284,7 @@ app.post('/api/tags/rename', (req, res, next) => {
     const target = String(req.body?.target || '').trim();
     if (!source || !target) return res.status(400).json({ error: '原标签和新标签不能为空' });
     if (source === target) return res.status(400).json({ error: '新旧标签不能相同' });
-    const rows = db.prepare('SELECT id,tags FROM memos WHERE tags LIKE ?').all(`%${JSON.stringify(source).slice(1, -1)}%`);
+    const rows = db.prepare("SELECT id,tags FROM memos WHERE tags LIKE ? ESCAPE '\\'").all(`%${escapeLike(JSON.stringify(source))}%`);
     const changed = [];
     const tx = db.transaction(() => {
       for (const row of rows) {

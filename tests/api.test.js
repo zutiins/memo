@@ -77,6 +77,60 @@ test('创建、检索、更新与删除备忘', async () => {
   assert.equal(empty.body.memos.length, 0);
 });
 
+test('B8 LIKE 搜索将百分号、下划线和反斜杠视为普通字符', async () => {
+  const fixtures = [
+    { title: 'B8 100% 完成', content: '百分号内容', tags: ['折扣50%'] },
+    { title: 'B8 a_b 标识', content: '下划线内容', tags: ['分类_a'] },
+    { title: 'B8 中文 English 示例', content: '普通文字', tags: ['常规标签'] },
+    { title: 'B8 路径', content: '路径 C:\\memo', tags: ['路径\\备份'] },
+  ];
+  const ids = [];
+  try {
+    for (const fixture of fixtures) {
+      const created = await agent.post('/api/memos').send(fixture);
+      assert.equal(created.status, 201);
+      ids.push(created.body.memo.id);
+    }
+    async function search(q) {
+      const res = await agent.get('/api/memos').query({ q });
+      assert.equal(res.status, 200);
+      return res.body.memos.filter((memo) => ids.includes(memo.id)).map((memo) => memo.id);
+    }
+    assert.deepEqual(await search('%'), [ids[0]]);
+    assert.deepEqual(await search('_'), [ids[1]]);
+    assert.deepEqual(await search('\\'), [ids[3]]);
+    assert.deepEqual(await search('中文'), [ids[2]]);
+    assert.deepEqual(await search('English'), [ids[2]]);
+
+    const byTag = await agent.get('/api/memos').query({ tag: '折扣50%' });
+    assert.deepEqual(byTag.body.memos.map((memo) => memo.id), [ids[0]]);
+    const byUnderscoreTag = await agent.get('/api/memos').query({ tag: '分类_a' });
+    assert.deepEqual(byUnderscoreTag.body.memos.map((memo) => memo.id), [ids[1]]);
+    const bySlashTag = await agent.get('/api/memos').query({ tag: '路径\\备份' });
+    assert.deepEqual(bySlashTag.body.memos.map((memo) => memo.id), [ids[3]]);
+
+    const renamed = await agent.post('/api/tags/rename').send({ source: '折扣50%', target: '折扣已改名' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.updated, 1);
+    const detail = await agent.get(`/api/memos/${ids[0]}`);
+    assert.deepEqual(detail.body.memo.tags, ['折扣已改名']);
+    const renameUnderscore = await agent.post('/api/tags/rename').send({ source: '分类_a', target: '分类已改名' });
+    assert.equal(renameUnderscore.status, 200);
+    assert.equal(renameUnderscore.body.updated, 1);
+    const renameSlash = await agent.post('/api/tags/rename').send({ source: '路径\\备份', target: '路径已改名' });
+    assert.equal(renameSlash.status, 200);
+    assert.equal(renameSlash.body.updated, 1);
+  } finally {
+    for (const id of ids) await agent.delete(`/api/memos/${id}`);
+  }
+});
+
+test('B11 单条详情和图片接口均要求登录，不存在的详情返回 404', async () => {
+  assert.equal((await request(app).get('/api/memos/missing-detail')).status, 401);
+  assert.equal((await request(app).get('/api/memos/missing-detail/image')).status, 401);
+  assert.equal((await agent.get('/api/memos/missing-detail')).status, 404);
+});
+
 test('JSON 备份包含原文且不包含密钥', async () => {
   await agent.post('/api/memos').send({
     title: '备份测试',
