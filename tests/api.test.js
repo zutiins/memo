@@ -31,6 +31,17 @@ test('未登录时拒绝访问备忘列表', async () => {
   assert.equal(res.status, 401);
 });
 
+test('S1 响应包含安全头，CSP 只允许本站、data 和 blob 图片', async () => {
+  const res = await request(app).get('/api/memos');
+  assert.equal(res.headers['x-content-type-options'], 'nosniff');
+  assert.equal(res.headers['x-frame-options'], 'SAMEORIGIN');
+  const csp = res.headers['content-security-policy'];
+  assert.ok(csp);
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /img-src 'self' data: blob:/);
+  assert.doesNotMatch(csp, /img-src[^;]*https:/);
+});
+
 test('错误密码无法登录', async () => {
   const res = await request(app).post('/api/auth/login').send({ password: 'wrong-password' });
   assert.equal(res.status, 401);

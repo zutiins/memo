@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 import multer from 'multer';
 import { ZipArchive } from 'archiver';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +35,25 @@ const loginLimiter = createFailureLimiter();
 const passwordLimiter = createFailureLimiter();
 const externalLimiter = createFailureLimiter({ max: 30 });
 app.disable('x-powered-by');
+// S1：备忘正文可渲染 Markdown 图片；只允许本站、上传预览 data URL 与本地 Blob，
+// 让外部图片链接无法被浏览器请求。
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      baseUri: ["'self'"],
+      connectSrc: ["'self'"],
+      fontSrc: ["'self'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      objectSrc: ["'none'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+    },
+  },
+  crossOriginEmbedderPolicy: false,
+}));
 // The app is reached through Cloudflare Tunnel, which connects locally. Trust only
 // the local hop so req.ip may use the forwarded client address safely.
 app.set('trust proxy', (ip) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip));
