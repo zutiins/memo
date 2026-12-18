@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Lock, NotebookPen, RefreshCw } from 'lucide-react';
 import { api, Button } from '../ui.jsx';
+import { ThemeToggle } from './ThemeToggle.jsx';
 
 export function Login({ onLogin }) {
   const [password, setPassword] = useState('');
@@ -18,7 +19,8 @@ export function Login({ onLogin }) {
     finally { setLoading(false); }
   }
 
-  return <main className="min-h-screen bg-[radial-gradient(circle_at_top,#eef2ff_0,#f8fafc_42%,#fff_100%)] px-5 py-16">
+  return <main className="relative min-h-screen auth-bg px-5 py-16">
+    <div className="absolute right-4 top-4 sm:right-6 sm:top-6"><ThemeToggle/></div>
     <div className="mx-auto mt-[8vh] max-w-md soft-card p-8 sm:p-10">
       <div className="mb-8 flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-200"><NotebookPen size={27}/></div>
       <h1 className="text-2xl font-bold tracking-tight text-slate-900">AI 备忘录</h1>

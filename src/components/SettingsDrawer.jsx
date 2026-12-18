@@ -4,6 +4,8 @@ import {
   Plus, Save, Sparkles, Tag, Upload, X,
 } from 'lucide-react';
 import { api, Button, TagEditor } from '../ui.jsx';
+import { ThemeToggle } from './ThemeToggle.jsx';
+import { ThemeColorSync } from './ThemeColorSync.jsx';
 
 export function SettingsDrawer({ open, onClose, onImported }) {
   const [form, setForm] = useState({ baseUrl: '', model: '', apiKey: '', systemPrompt: '' });
@@ -67,8 +69,11 @@ export function SettingsDrawer({ open, onClose, onImported }) {
       setPwdStatus('登录密码已更新，并已续期当前会话');
     } catch (err) { setPwdStatus(err.message); }
   }
-  return <>{open && <button aria-label="关闭设置" className="fixed inset-0 z-40 bg-slate-900/20 backdrop-blur-[2px]" onClick={onClose}/>}<aside className={`fixed right-0 top-0 z-50 h-full w-full max-w-lg overflow-y-auto bg-white p-6 shadow-2xl transition-transform duration-300 ${open ? 'translate-x-0' : 'translate-x-full'}`}>
-    <div className="flex items-center justify-between"><div><h2 className="text-xl font-bold">设置</h2><p className="mt-1 text-sm text-slate-500">AI 接口、提示词与数据备份</p></div><button onClick={onClose} className="rounded-xl p-2 hover:bg-slate-100"><X/></button></div>
+  return <>
+    <ThemeColorSync/>
+    {open && <button aria-label="关闭设置" className="fixed inset-0 z-40 bg-slate-900/20 backdrop-blur-[2px]" onClick={onClose}/>}<aside className={`fixed right-0 top-0 z-50 h-full w-full max-w-lg overflow-y-auto bg-white p-6 shadow-2xl transition-transform duration-300 ${open ? 'translate-x-0' : 'translate-x-full'}`}>
+    <div className="flex items-center justify-between"><div><h2 className="text-xl font-bold">设置</h2><p className="mt-1 text-sm text-slate-500">AI 接口、提示词与数据备份</p></div><button aria-label="关闭设置" onClick={onClose} className="rounded-xl p-2 hover:bg-slate-100"><X/></button></div>
+    <section className="mt-6 flex items-center justify-between rounded-2xl border border-slate-200 p-4"><div><h3 className="font-semibold">外观</h3><p className="mt-1 text-xs text-slate-400">默认跟随系统，手动选择后本机记住</p></div><ThemeToggle/></section>
     <div className="mt-8 space-y-6">
       <section><h3 className="mb-4 flex items-center gap-2 font-semibold"><BrainCircuit size={18} className="text-indigo-600"/>AI 接口配置</h3><div className="space-y-3"><input value={form.baseUrl || ''} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} placeholder="Base URL，例如 https://api.example.com/v1" className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-400"/><input type="password" value={form.apiKey || ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder={form.apiKeyMasked ? `已保存：${form.apiKeyMasked}，留空不修改` : 'API Key'} className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-400"/><input value={form.model || ''} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="Model 名称" className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-400"/><div className="flex gap-2"><Button onClick={save}><Save size={15}/>保存配置</Button><Button variant="secondary" onClick={test}><Sparkles size={15}/>测试连接</Button></div></div></section>
       <section className="border-t border-slate-100 pt-6"><h3 className="mb-3 font-semibold">润色提示词</h3><textarea rows={8} value={form.systemPrompt || ''} onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })} className="w-full rounded-xl border border-slate-200 p-3 text-sm leading-6 outline-none focus:border-indigo-400"/><button onClick={() => setForm({ ...form, systemPrompt: '' })} className="mt-2 text-sm text-indigo-600">恢复默认（保存后生效）</button></section>
